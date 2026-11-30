@@ -7,10 +7,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,28 +20,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.legado.app.R
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.subtitle.VideoMetaHelp
-import io.legado.app.ui.design.components.compose.NgDrawerDragHandle
-import io.legado.app.ui.design.components.compose.NgDrawerDragHandleVariant
 import kotlinx.coroutines.launch
 
 /**
- * 播放页类型面板：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
+ * 播放页推荐整页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
+ * 占满播放页内容区（非弹窗），顶部带返回按钮。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VideoRecommendSheet(
+internal fun VideoRecommendPage(
     meta: VideoMetaHelp.Meta,
     source: RssSource?,
     onOpen: (RssArticle) -> Unit,
-    onDone: (String?) -> Unit,
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val colors = videoContentColors()
     val scope = rememberCoroutineScope()
@@ -99,59 +97,57 @@ internal fun VideoRecommendSheet(
         meta.tags.firstOrNull()?.let { load(it) }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = 480.dp,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        containerColor = colors.surface,
-        contentColor = colors.content,
-        tonalElevation = 0.dp,
-        contentWindowInsets = { WindowInsets.safeDrawing },
-        dragHandle = null,
+    Column(
+        Modifier.fillMaxSize()
+            .background(colors.surface)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 20.dp)
     ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
-            NgDrawerDragHandle(Modifier.padding(top = 8.dp), variant = NgDrawerDragHandleVariant.COMPACT)
-            Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.CenterStart) {
-                Text(if (mode.isBlank()) "推荐与标签" else mode,
-                    color = colors.content, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(painterResource(R.drawable.ic_arrow_back), "返回", tint = colors.content)
             }
-            if (meta.tags.isNotEmpty()) {
-                Text("类型标签（点击搜索）", color = colors.muted, fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 简单换行芯片
-                    FlowRowSafe(meta.tags) { tag -> TagChip(tag.name, colors) { search(tag.name) } }
-                }
-            } else {
-                Text("当前视频没有类型标签（源在解析详情时未抓到）", color = colors.muted,
-                    fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(
+                if (mode.isBlank()) "推荐与标签" else mode,
+                color = colors.content, fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (meta.tags.isNotEmpty()) {
+            Text("类型标签（点击搜索）", color = colors.muted, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 简单换行芯片
+                FlowRowSafe(meta.tags) { tag -> TagChip(tag.name, colors) { search(tag.name) } }
             }
-            error?.let {
-                Text(it, Modifier.padding(top = 10.dp), color = colors.accent, fontSize = 13.sp, lineHeight = 18.sp)
+        } else {
+            Text("当前视频没有类型标签（源在解析详情时未抓到）", color = colors.muted,
+                fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        error?.let {
+            Text(it, Modifier.padding(top = 10.dp), color = colors.accent, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        if (loading) {
+            Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
             }
-            if (loading) {
-                Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
-                }
-            }
-            if (!loading && articles.isNotEmpty()) {
-                Text("${articles.size} 条，点击切播", Modifier.padding(top = 12.dp),
-                    color = colors.muted, fontSize = 12.sp)
-                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    articles.forEach { item ->
-                        Column(Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.cell)
-                            .clickable { onOpen(item); onDone("已切换视频") }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text(item.title, color = colors.content, fontSize = 13.sp, lineHeight = 18.sp,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (!item.pubDate.isNullOrBlank()) {
-                                Text(item.pubDate.orEmpty(), Modifier.padding(top = 4.dp),
-                                    color = colors.muted, fontSize = 11.sp)
-                            }
+        }
+        if (!loading && articles.isNotEmpty()) {
+            Text("${articles.size} 条，点击切播", Modifier.padding(top = 12.dp),
+                color = colors.muted, fontSize = 12.sp)
+            Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                articles.forEach { item ->
+                    Column(Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.cell)
+                        .clickable { onOpen(item); onBack() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(item.title, color = colors.content, fontSize = 13.sp, lineHeight = 18.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (!item.pubDate.isNullOrBlank()) {
+                            Text(item.pubDate.orEmpty(), Modifier.padding(top = 4.dp),
+                                color = colors.muted, fontSize = 11.sp)
                         }
                     }
                 }
