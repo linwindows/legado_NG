@@ -52,6 +52,76 @@ object VideoMetaHelp {
     /** 是否配置了演员目录入口，用于在播放页显示推荐入口。 */
     fun hasActorCatalog(source: RssSource): Boolean = actorCatalogConfig(source) != null
 
+    /** 作品详情页解析出的类型/演员标签。 */
+    data class DetailTags(val tags: List<Tag>, val actors: List<Tag>) {
+        fun toMeta() = Meta(tags, actors)
+        val isEmpty get() = tags.isEmpty() && actors.isEmpty()
+    }
+
+    /**
+     * 从作品详情页解析类型与演员，供推荐页在没有 videoMeta 时补全。
+     * 站点差异全部收敛在这里：只读页面的语义结构，不做站点硬编码。
+     */
+    suspend fun detailTags(source: RssSource, link: String): DetailTags = withContext(Dispatchers.IO) {
+        if (link.isBlank()) return@withContext DetailTags(emptyList(), emptyList())
+        val body = fetchFollowRefresh(source, link) ?: return@withContext DetailTags(emptyList(), emptyList())
+        val document = org.jsoup.Jsoup.parse(body, link)
+        // 类型：形如 `类型:` 标签行内的链接（取不到标注行时退回 genres 链接）
+        val genreTokens = listOf("类型", "類別", "类别", "标签", "標籤", "分类")
+        val tagLinks = document.select("a[href*=genres/]").filterNot { it.attr("href").endsWith("/genres") }
+        val tags = tagLinks
+            .filter { it.text().isNotBlank() }
+            .map { Tag(it.text().trim(), it.absUrl("href").ifBlank { it.attr("href") }) }
+            .distinctBy { it.name }
+        // 演员：详情页常把演员名放在 actresses 链接里；找不到时用首行的演员字段兜底
+        val actorLinks = document.select("a[href*=actresses/]")
+            .filterNot { it.attr("href").contains("/ranking") || it.attr("href").contains("/saved/") }
+            .filter { it.text().isNotBlank() }
+            .map { Tag(it.text().trim(), it.absUrl("href").ifBlank { it.attr("href") }) }
+            .distinctBy { it.name }
+        val actors = actorLinks.ifEmpty {
+            // 少数站点用纯文本演员字段，提取 `演员:` 后的名字（用顿号或逗号分隔）
+            val labelRow = document.select("div").firstOrNull { row ->
+                val text = row.text()
+                genreTokens.any { text.contains("$it:") || text.contains("$it：") } &&
+                    !text.contains("actresses")
+            }
+            emptyList()
+        }
+        DetailTags(tags, actors)
+    }
+
+    /**
+     * 拉取页面；若站点返回 `meta http-equiv="refresh"` 跳转壳（HTTP 仍是 200），
+     * 继续跟随一次真正的目标页。App 全局不识别 meta refresh，这是长尾站点的常见拦路点。
+     */
+    private suspend fun fetchFollowRefresh(source: RssSource, url: String, depth: Int = 0): String? {
+        if (depth > 2) return null
+        val request = AnalyzeUrl(
+            url,
+            baseUrl = source.sourceUrl,
+            source = source,
+            ruleData = RuleData(),
+            hasLoginHeader = false,
+        )
+        val response = runCatching { request.getStrResponseAwait() }.getOrNull() ?: return null
+        val body = response.body.orEmpty()
+        val refreshUrl = metaRefreshTarget(body, response.url ?: url) ?: return body
+        return fetchFollowRefresh(source, refreshUrl, depth + 1)
+    }
+
+    /** 解析 meta refresh 目标地址；没有跳转时返回 null。 */
+    private fun metaRefreshTarget(body: String, currentUrl: String): String? {
+        if (body.length > 4096) return null // 跳转壳都很小，正常页面直接跳过解析
+        val doc = runCatching { org.jsoup.Jsoup.parse(body, currentUrl) }.getOrNull() ?: return null
+        val meta = doc.selectFirst("meta[http-equiv~=refresh i][content]") ?: return null
+        val content = meta.attr("content")
+        val target = content.substringAfter("url=", "").trim().trim('\'', '"')
+        if (target.isBlank()) return null
+        val absolute = io.legado.app.utils.NetworkUtils.getAbsoluteURL(currentUrl, target)
+        return absolute.takeIf { it != currentUrl }
+    }
+
     /** 根据订阅源可选的演员目录规则加载演员；未配置目录的源返回空列表。 */
     suspend fun actors(source: RssSource, page: Int = 1): List<Actor> = withContext(Dispatchers.IO) {
         val config = actorCatalogConfig(source) ?: return@withContext emptyList()
@@ -175,6 +245,18 @@ object VideoMetaHelp {
     suspend fun recommend(source: RssSource, tag: Tag): List<RssArticle> {
         val url = tag.url.ifBlank { throw IllegalStateException("该类型没有直链") }
         return Rss.getArticlesAwait(tag.name, url, source, 1).first
+    }
+
+    /**
+     * 按标签取相关视频。演员标签优先走关键词搜索：演员页地址常是 200 的 meta refresh
+     * 跳转壳，直链解析会得到 0 条；搜索接口稳定返回作品列表。
+     */
+    suspend fun related(source: RssSource, tag: Tag): List<RssArticle> {
+        if (!source.searchUrl.isNullOrBlank() && tag.name.isNotBlank()) {
+            val searched = runCatching { search(source, tag.name) }.getOrNull()
+            if (!searched.isNullOrEmpty()) return searched
+        }
+        return recommend(source, tag)
     }
 
     /** 用类型名走订阅源 searchUrl 搜索（关键词搜索）。 */

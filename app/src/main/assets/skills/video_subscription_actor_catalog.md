@@ -2,7 +2,7 @@
 id: video_subscription_actor_catalog
 name: 视频订阅演员目录改造
 description: 用于在阅读 Legado NG 中将视频 RSS 订阅改造成通用演员目录与视频推荐格式，尤其适用于导入旧版订阅备份后迁移 MissAV 风格来源。涵盖源规则检查、目录配置、元数据兼容与验收。
-version: 1
+version: 2
 ---
 
 # 视频订阅演员目录改造
@@ -39,7 +39,13 @@ Store a JSON object in the source's persisted `videoRecommendConfig` custom valu
 
 `url`, `itemSelector`, `nameSelector`, and `linkSelector` are required. `pageKey` defaults to `page`; image and count selectors are optional. Use CSS selectors supported by Jsoup. Prefer absolute URLs when the source already uses a dynamic or changing host. The page placeholder is replaced with the requested page number.
 
-Normalize metadata to `{"tags":[{"n":"...","u":"..."}],"actors":[{"n":"...","u":"..."}]}` and persist under `videoMeta`. The reader also accepts `genres` / `performers`, and legacy `maMeta` arrays `t` / `a` for backward compatibility.
+Normalize metadata to `{"tags":[{"n":"...","u":"..."}],"actors":[{"n":"...","u":"..."}]}` and persist under `videoMeta`.
+
+Persistence contract, as implemented in `VideoMetaHelp.parse`:
+- The reader loads `source.get("videoMeta")` and falls back to `source.get("maMeta")` when it is blank (`VideoPlayerScreen.kt:79-83`). Both are source variables written through the source's custom-value store, not new database columns.
+- `parse` only accepts JSON text. It reads the arrays in this key order: `t`, `tags`, `genres` for tags and `a`, `actors`, `performers` for actors. Each array element must be an object with a non-empty `n` and an optional `u`.
+- `parse` does NOT accept a `maMeta` wrapper object around the arrays. When using the legacy key name, store the bare `{"t":[...],"a":[...]}` object under the `maMeta` variable; do not nest it inside another `maMeta` field.
+- Nothing writes `videoMeta` automatically. A source that wants similar-type recommendations must populate the variable itself (for example from a `@js:` rule that calls `source.put("videoMeta", json)`), and an actor catalog alone yields no type tags.
 
 ## Compatibility Rules
 
@@ -50,6 +56,17 @@ Normalize metadata to `{"tags":[{"n":"...","u":"..."}],"actors":[{"n":"...","u":
 - For legacy MissAV configs, the app can infer the catalog URL from a `演员目录::` or historical `女优一览::` `sortUrl` entry and use the legacy MissAV selectors.
 - For similar MissAV mirrors, validate the actual HTML and paths before reusing selectors; do not assume all mirrors share the same markup.
 
+## Article Rule Pitfalls
+
+These apply to `ruleArticles` / `ruleTitle` / `rulePubDate` / `ruleImage` on video RSS sources; they are what makes a video list look broken.
+
+- `ruleArticles` returning an HTML string per card (for example an `@js:` that slices the grid) scopes every following rule to that card. Prefer that shape, then use short selectors such as `a.text-secondary@text` or `img@data-src` inside it.
+- Bare rule text without an `@CSS:` prefix is parsed as an index list first. `span@text` therefore selects child index 1 of the card (still a selector) and silently joins every `span` in that child, while `a.text-secondary@text` also reaches every nested `a` under child index 0. Prefix `@CSS:` whenever the rule is a real selector chain; it also removes the parallelism between bare selectors and index syntax.
+- A rule that selects multiple nodes joins their text with newlines. Pair a multi-match selector with a single-target restriction (`:first-child`, an attribute filter, or a `@js:` cleanup) instead of relying on the UI's `maxLines`.
+- Site titles often bundle the synopsis into the title anchor, and the site may embed its own line breaks. Normalize whitespace and truncate in `@js:` rather than letting a 900-character title overflow the card.
+- A `@js:` tail such as `@text@js:(typeof Clean==="function"?Clean(result):result)` can call a helper from the source's `jsLib`, because `SharedJsScope` evaluates `jsLib` into the shared scope before rules run.
+- Verify against the live page HTML before and after the change: count cards, assert one title / one duration / one cover per card, and check no `\n` survives in the title.
+
 ## Validation Checklist
 
 - Confirm source backup exists and compare source name and URL after migration.
@@ -57,4 +74,5 @@ Normalize metadata to `{"tags":[{"n":"...","u":"..."}],"actors":[{"n":"...","u":
 - Confirm parsed entries have non-empty name and direct works URL; verify avatars and work counts when configured.
 - Confirm actor search filters names only and does not invoke site work search.
 - Confirm selecting an actor loads that actor's works and normal category/search behavior still works.
+- Confirm after any article rule change that cached articles were purged, because old rows keep the dirty title until the source refetches.
 - Run `git diff --check` and the project's debug APK build. Install only when a device is listed by ADB; verify the recommendation page on device.

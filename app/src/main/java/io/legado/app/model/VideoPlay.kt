@@ -21,6 +21,7 @@ import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.RssStar
@@ -101,6 +102,8 @@ object VideoPlay : CoroutineScope by MainScope(){
     var singleUrl = false
     var videoTitle: String? = null
     var source: BaseSource? = null
+    var currentArticle: RssArticle? = null //当前播放的订阅条目（推荐页补全元数据用）
+    var pendingArticle: RssArticle? = null //推荐页点选、尚未进入书架/历史的条目
     var book: Book? = null
     var toc: List<BookChapter>? =  null
     var chapter: BookChapter? = null
@@ -208,12 +211,16 @@ object VideoPlay : CoroutineScope by MainScope(){
         }
         durChapterPos.takeIf { it > 0 }?.toLong()?.let { player.seekOnStart = it }
         (source as? RssSource)?.let { s ->
-            val rssArticle = rssStar?.toRssArticle() ?: rssRecord?.toRssArticle()
+            val rssArticle = pendingArticle
+                ?: rssStar?.toRssArticle()
+                ?: rssRecord?.toRssArticle()
             if (rssArticle == null) {
                 player.loadError("未找到订阅")
                 appCtx.toastOnUi("未找到订阅")
                 return
             }
+            // 暴露当前播放的订阅条目，推荐页据此补全类型/演员元数据。
+            currentArticle = rssArticle
             val ruleContent = s.ruleContent
             if (ruleContent.isNullOrBlank()) {
                 Coroutine.async(loadScope, IO) {
@@ -473,6 +480,7 @@ object VideoPlay : CoroutineScope by MainScope(){
         durChapterPos = 0
         rssStar = null
         rssRecord = null
+        pendingArticle = null
         isLoading = true
         source = sourceKey?.let {
             when (sourceType) {
@@ -504,6 +512,8 @@ object VideoPlay : CoroutineScope by MainScope(){
         }
         record?.let{ //订阅源
             val sourceKey = sourceKey ?: return@let
+            // 推荐页点选的作品尚未进入书架/历史，直接沿用调用方传入的条目。
+            if (pendingArticle?.link == record) return@let
             rssStar =appDb.rssStarDao.get(sourceKey, it)?.also{ r ->
                 durChapterPos = r.durPos
             }

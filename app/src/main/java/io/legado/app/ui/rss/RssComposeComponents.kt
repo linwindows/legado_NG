@@ -248,7 +248,8 @@ fun RssRemoteImage(
     @DrawableRes placeholder: Int,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    centerCrop: Boolean = true
+    centerCrop: Boolean = true,
+    headers: Map<String, String>? = null
 ) {
     AndroidView(
         factory = { context ->
@@ -263,13 +264,20 @@ fun RssRemoteImage(
         },
         update = { imageView ->
             imageView.contentDescription = contentDescription
-            val requestKey = sourceOrigin.orEmpty() + '\u0000' + imageUrl.orEmpty()
+            val headerKey = headers?.entries?.joinToString("&") { "${it.key}=${it.value}" }.orEmpty()
+            val requestKey = sourceOrigin.orEmpty() + '\u0000' + imageUrl.orEmpty() + '\u0000' + headerKey
             if (imageView.tag != requestKey) {
                 imageView.tag = requestKey
                 val options = RequestOptions().set(
                     OkHttpModelLoader.sourceOriginOption,
                     sourceOrigin.orEmpty()
                 )
+                if (!headers.isNullOrEmpty()) {
+                    options.set(
+                        OkHttpModelLoader.headersOption,
+                        headers
+                    )
+                }
                 ImageLoader.load(imageView.context, imageUrl)
                     .apply(options)
                     .placeholder(placeholder)

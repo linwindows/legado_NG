@@ -28,11 +28,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
+import io.legado.app.constant.AppConst
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.subtitle.VideoMetaHelp
 import io.legado.app.ui.rss.RssRemoteImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 播放页推荐整页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
@@ -42,6 +46,7 @@ import kotlinx.coroutines.launch
 internal fun VideoRecommendPage(
     meta: VideoMetaHelp.Meta,
     source: RssSource?,
+    currentLink: String? = null,
     onOpen: (RssArticle) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -56,6 +61,21 @@ internal fun VideoRecommendPage(
     var actorPage by remember { mutableStateOf(0) }
     var actorQuery by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("") } // 记录当前是推荐还是搜索，用于标题
+    // 源里没有 videoMeta 时，用详情页解析出的类型/演员补全，避免推荐页只剩演员目录。
+    var resolvedMeta by remember(meta) { mutableStateOf(meta) }
+
+    // 图片防盗链只认 UA，显式带上源请求头，避免 sourceOrigin 未命中源时回落默认 UA 被拒。
+    var imageHeaders by remember(source) { mutableStateOf<Map<String, String>?>(null) }
+    LaunchedEffect(source) {
+        imageHeaders = source?.let { src ->
+            withContext(Dispatchers.IO) {
+                runCatching { src.getHeaderMap() }.getOrNull()
+            }
+        }
+        if (imageHeaders == null && source != null) {
+            imageHeaders = mapOf(AppConst.UA_NAME to AppConfig.userAgent)
+        }
+    }
 
     fun loadActors(nextPage: Int = 1) {
         val src = source ?: return
@@ -87,7 +107,8 @@ internal fun VideoRecommendPage(
             error = null
             mode = "$label · ${tag.name}"
             try {
-                articles = VideoMetaHelp.recommend(src, tag)
+                // 演员优先走关键词搜索：演员页常返回 200 的 meta refresh 跳转壳，直链解析会得到 0 条。
+                articles = VideoMetaHelp.related(src, tag)
                 if (articles.isEmpty()) error = "没有找到相关视频"
             } catch (e: Exception) {
                 articles = emptyList()
@@ -95,6 +116,25 @@ internal fun VideoRecommendPage(
             } finally {
                 loading = false
             }
+        }
+    }
+
+    fun nextRecommend(metaData: VideoMetaHelp.Meta) {
+        if (articles.isNotEmpty() || loading) return
+        metaData.tags.firstOrNull()?.let { load(it, "相似推荐") }
+            ?: metaData.actors.firstOrNull()?.let { load(it, "演员作品") }
+    }
+
+    fun fullfillMeta() {
+        val src = source
+        val link = currentLink
+        if (src == null || link.isNullOrBlank()) return
+        if (meta.tags.isNotEmpty() || meta.actors.isNotEmpty()) return
+        scope.launch {
+            val detail = runCatching { VideoMetaHelp.detailTags(src, link) }.getOrNull()
+                ?: return@launch
+            if (!detail.isEmpty) resolvedMeta = detail.toMeta()
+            nextRecommend(resolvedMeta)
         }
     }
 
@@ -121,9 +161,12 @@ internal fun VideoRecommendPage(
     }
 
     LaunchedEffect(Unit) {
-        meta.tags.firstOrNull()?.let { load(it, "相似推荐") }
-            ?: meta.actors.firstOrNull()?.let { load(it, "演员作品") }
+        (if (meta.tags.isNotEmpty() || meta.actors.isNotEmpty()) meta else null)?.let {
+            meta.tags.firstOrNull()?.let { load(it, "相似推荐") }
+                ?: meta.actors.firstOrNull()?.let { load(it, "演员作品") }
+        }
         loadActors(1)
+        fullfillMeta()
     }
 
     Column(
@@ -143,23 +186,23 @@ internal fun VideoRecommendPage(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        if (meta.tags.isNotEmpty()) {
+        if (resolvedMeta.tags.isNotEmpty()) {
             Text("类型标签（点击搜索）", color = colors.muted, fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp))
             FlowRowSafe(
-                items = meta.tags,
+                items = resolvedMeta.tags,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
             ) { tag -> TagChip(tag.name, colors) { search(tag.name) } }
         }
-        if (meta.actors.isNotEmpty()) {
+        if (resolvedMeta.actors.isNotEmpty()) {
             Text("演员（点击看作品）", color = colors.muted, fontSize = 12.sp,
                 modifier = Modifier.padding(top = 12.dp))
             FlowRowSafe(
-                items = meta.actors,
+                items = resolvedMeta.actors,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
             ) { actor -> TagChip(actor.name, colors) { load(actor, "演员作品") } }
         }
-        if (meta.tags.isEmpty() && meta.actors.isEmpty()) {
+        if (resolvedMeta.tags.isEmpty() && resolvedMeta.actors.isEmpty()) {
             Text("当前视频没有类型/演员信息（源在解析详情时未抓到）", color = colors.muted,
                 fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         }
@@ -199,7 +242,8 @@ internal fun VideoRecommendPage(
                                 placeholder = R.drawable.image_rss_article,
                                 contentDescription = actor.tag.name,
                                 modifier = Modifier.size(64.dp).clip(RoundedCornerShape(32.dp)),
-                                centerCrop = true
+                                centerCrop = true,
+                                headers = imageHeaders
                             )
                             Text(actor.tag.name, Modifier.padding(top = 5.dp),
                                 color = colors.content, fontSize = 11.sp, maxLines = 1,
@@ -253,12 +297,14 @@ internal fun VideoRecommendPage(
                         .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         RssRemoteImage(
                             imageUrl = item.image,
-                            sourceOrigin = item.origin,
+                            // 推荐结果是分类页/搜索页产物，origin 未必是源 key，直接传源更稳
+                            sourceOrigin = source?.sourceUrl ?: item.origin,
                             placeholder = R.drawable.image_rss_article,
                             contentDescription = item.title,
                             modifier = Modifier.width(116.dp).height(76.dp)
                                 .clip(RoundedCornerShape(7.dp)),
-                            centerCrop = true
+                            centerCrop = true,
+                            headers = imageHeaders
                         )
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(item.title, color = colors.content, fontSize = 13.sp, lineHeight = 18.sp,

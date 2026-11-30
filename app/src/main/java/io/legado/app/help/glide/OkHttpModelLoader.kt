@@ -5,11 +5,14 @@ import com.bumptech.glide.load.Options
 import com.bumptech.glide.load.model.GlideUrl
 import com.bumptech.glide.load.model.ModelLoader
 import java.io.InputStream
+import java.util.Collections
 
 object OkHttpModelLoader : ModelLoader<GlideUrl?, InputStream?> {
 
     val loadOnlyWifiOption = Option.memory("loadOnlyWifi", false)
     val sourceOriginOption = Option.memory<String>("sourceOrigin")
+    val headersOption: Option<Map<String, String>> =
+        Option.memory("sourceHeaders", Collections.emptyMap())
     val mangaOption = Option.memory<Boolean>("manga",false)
     internal val mangaImageCacheOption = Option.memory<String>("mangaImageCachePath")
 

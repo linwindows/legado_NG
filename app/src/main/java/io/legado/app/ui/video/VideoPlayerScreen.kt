@@ -81,8 +81,8 @@ fun VideoPlayerScreen(
             source.get("videoMeta").ifBlank { source.get("maMeta") }
         })
     }
-    val hasVideoRecommendations = videoMeta.tags.isNotEmpty() || videoMeta.actors.isNotEmpty() ||
-        (rssSource != null && VideoMetaHelp.hasActorCatalog(rssSource))
+    // 源里通常没有 videoMeta，推荐入口改为常驻：详情页可现解析类型/演员，演员目录则直接可用。
+    val hasVideoRecommendations = rssSource != null
     val episodes = remember(revision, state.mediaRevision) { VideoPlay.episodes.orEmpty() }
     val volumes = remember(revision) { VideoPlay.volumes.toList() }
     val catalog = remember(revision, VideoPlay.toc) {
@@ -274,6 +274,7 @@ fun VideoPlayerScreen(
                 VideoRecommendPage(
                     meta = videoMeta,
                     source = VideoPlay.source as? RssSource,
+                    currentLink = VideoPlay.currentArticle?.link,
                     onOpen = { article ->
                         if (activity != null) ReadRss.readRss(activity, article, VideoPlay.source as? RssSource)
                         else hint = "无法切换视频"

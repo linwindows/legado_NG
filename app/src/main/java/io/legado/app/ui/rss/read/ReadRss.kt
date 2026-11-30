@@ -10,6 +10,7 @@ import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.exception.ContentEmptyException
+import io.legado.app.model.VideoPlay
 import io.legado.app.model.rss.Rss
 import io.legado.app.ui.video.VideoPlayerActivity
 import io.legado.app.ui.widget.dialog.PhotoDialog
@@ -64,6 +65,8 @@ object ReadRss {
                 putExtra("sourceKey", rssArticle.origin)
                 putExtra("sourceType", SourceType.rss)
                 putExtra("record", rssArticle.link)
+                // 推荐/搜索点选的作品通常不在书架和历史里，整条带过去才能直接播放。
+                VideoPlay.pendingArticle = rssArticle
             }
             else -> readNoHtml(activity, record, rssArticle.type, rssSource)
         }

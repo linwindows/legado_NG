@@ -89,11 +89,19 @@ class OkHttpStreamFetcher(
             source = SourceHelp.getSource(sourceUrl)
         }
 
-        analyzedUrl = AnalyzeUrl(
-            url.toString(),
-            source = source,
-            coroutineContext = coroutineContext
-        ).getGlideUrl()
+        // 显式请求头优先：sourceOrigin 命中不到源时，UA 会回落到 okhttp 默认值而被站点拒绝。
+        val extraHeaders = options.get(OkHttpModelLoader.headersOption)
+        if (!extraHeaders.isNullOrEmpty()) {
+            val headerUrl = AnalyzeUrl(url.toString(), source = source, coroutineContext = coroutineContext)
+            headerUrl.headerMap.putAll(extraHeaders)
+            analyzedUrl = GlideUrl(headerUrl.url, GlideHeaders(headerUrl.headerMap))
+        } else {
+            analyzedUrl = AnalyzeUrl(
+                url.toString(),
+                source = source,
+                coroutineContext = coroutineContext
+            ).getGlideUrl()
+        }
 
         val requestBuilder = Request.Builder().url(analyzedUrl.toStringUrl())
         requestBuilder.addHeaders(analyzedUrl.headers)
