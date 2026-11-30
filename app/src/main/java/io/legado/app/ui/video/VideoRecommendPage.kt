@@ -49,7 +49,7 @@ internal fun VideoRecommendPage(
     var articles by remember { mutableStateOf<List<RssArticle>>(emptyList()) }
     var mode by remember { mutableStateOf("") } // 记录当前是推荐还是搜索，用于标题
 
-    fun load(tag: VideoMetaHelp.Tag) {
+    fun load(tag: VideoMetaHelp.Tag, label: String) {
         val src = source
         if (src == null) {
             error = "当前视频不是订阅源视频"
@@ -58,13 +58,13 @@ internal fun VideoRecommendPage(
         scope.launch {
             loading = true
             error = null
-            mode = "相似推荐 · ${tag.name}"
+            mode = "$label · ${tag.name}"
             try {
                 articles = VideoMetaHelp.recommend(src, tag)
-                if (articles.isEmpty()) error = "没有找到同类型视频"
+                if (articles.isEmpty()) error = "没有找到相关视频"
             } catch (e: Exception) {
                 articles = emptyList()
-                error = "推荐失败：${e.message}"
+                error = "加载失败：${e.message}"
             } finally {
                 loading = false
             }
@@ -94,7 +94,8 @@ internal fun VideoRecommendPage(
     }
 
     LaunchedEffect(Unit) {
-        meta.tags.firstOrNull()?.let { load(it) }
+        meta.tags.firstOrNull()?.let { load(it, "相似推荐") }
+            ?: meta.actors.firstOrNull()?.let { load(it, "演员作品") }
     }
 
     Column(
@@ -121,8 +122,16 @@ internal fun VideoRecommendPage(
                 // 简单换行芯片
                 FlowRowSafe(meta.tags) { tag -> TagChip(tag.name, colors) { search(tag.name) } }
             }
-        } else {
-            Text("当前视频没有类型标签（源在解析详情时未抓到）", color = colors.muted,
+        }
+        if (meta.actors.isNotEmpty()) {
+            Text("演员（点击看作品）", color = colors.muted, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 12.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRowSafe(meta.actors) { actor -> TagChip(actor.name, colors) { load(actor, "演员作品") } }
+            }
+        }
+        if (meta.tags.isEmpty() && meta.actors.isEmpty()) {
+            Text("当前视频没有类型/演员信息（源在解析详情时未抓到）", color = colors.muted,
                 fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         }
         error?.let {

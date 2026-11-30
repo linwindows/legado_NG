@@ -171,7 +171,7 @@ fun VideoPlayerScreen(
                                         VideoAction(R.drawable.ic_read_aloud_speed, if (state.speed == 1f) "倍速" else "${state.speed}×", Color.White,
                                             enabled = state.prepared) { panel = "speed" }
                                         VideoAction(R.drawable.ic_translate, "字幕", Color.White) { panel = "subtitle" }
-                                        if (videoMeta.tags.isNotEmpty()) VideoAction(R.drawable.ic_star_border, "推荐", Color.White) { recommendPage = true }
+                                        if (videoMeta.tags.isNotEmpty() || videoMeta.actors.isNotEmpty()) VideoAction(R.drawable.ic_star_border, "推荐", Color.White) { recommendPage = true }
                                         if (VideoPlay.danmakuFile != null || !VideoPlay.danmakuStr.isNullOrBlank()) VideoAction(R.drawable.ic_video_danmaku,
                                             if (danmaku) "关弹幕" else "开弹幕", Color.White) { danmaku = !danmaku; VideoPlay.danmakuShow = danmaku }
                                         VideoAction(R.drawable.ic_float_window, "小窗", Color.White) { onAction(R.id.menu_float_window) }
@@ -185,7 +185,7 @@ fun VideoPlayerScreen(
                                     if (episodes.size > 1) VideoIcon(R.drawable.ic_skip_next, "下一集", { VideoPlaybackBridge.next(1) })
                                     VideoTextAction(if (state.speed == 1f) "倍速" else "${state.speed}×", enabled = state.prepared) { panel = "speed" }
                                     VideoTextAction("字幕") { panel = "subtitle" }
-                                    if (videoMeta.tags.isNotEmpty()) VideoTextAction("推荐") { recommendPage = true }
+                                    if (videoMeta.tags.isNotEmpty() || videoMeta.actors.isNotEmpty()) VideoTextAction("推荐") { recommendPage = true }
                                     if (VideoPlay.danmakuFile != null || !VideoPlay.danmakuStr.isNullOrBlank()) {
                                         VideoTextAction(if (danmaku) "关弹幕" else "开弹幕") { danmaku = !danmaku; VideoPlay.danmakuShow = danmaku }
                                     }
@@ -229,7 +229,7 @@ fun VideoPlayerScreen(
                     VideoAction(R.drawable.ic_read_aloud_speed, if (state.speed == 1f) "倍速" else "${state.speed}×", ink,
                         enabled = state.prepared) { panel = "speed" }
                     VideoAction(R.drawable.ic_translate, "字幕", ink) { panel = "subtitle" }
-                    if (videoMeta.tags.isNotEmpty()) VideoAction(R.drawable.ic_star_border, "推荐", ink) { recommendPage = true }
+                    if (videoMeta.tags.isNotEmpty() || videoMeta.actors.isNotEmpty()) VideoAction(R.drawable.ic_star_border, "推荐", ink) { recommendPage = true }
                     VideoAction(R.drawable.ic_video_portrait, "竖屏", ink) { onMode(VideoPresentation.IMMERSIVE) }
                     if (VideoPlay.danmakuFile != null || !VideoPlay.danmakuStr.isNullOrBlank()) {
                         VideoAction(R.drawable.ic_video_danmaku, if (danmaku) "关弹幕" else "开弹幕", ink) { danmaku = !danmaku; VideoPlay.danmakuShow = danmaku }
