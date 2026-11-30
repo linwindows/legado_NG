@@ -36,12 +36,16 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.PopupProperties
 import io.legado.app.R
+import androidx.appcompat.app.AppCompatActivity
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.RssSource
 import io.legado.app.help.gsyVideo.VideoPlaybackBridge
 import io.legado.app.help.gsyVideo.VideoPlaybackState
 import io.legado.app.help.subtitle.SubtitleSearchHelp
+import io.legado.app.help.subtitle.VideoMetaHelp
 import io.legado.app.model.VideoPlay
+import io.legado.app.ui.rss.read.ReadRss
 import io.legado.app.ui.design.components.compose.*
 import io.legado.app.ui.design.components.NgDialogVariant
 import io.legado.app.ui.design.theme.NgTheme
@@ -69,6 +73,9 @@ fun VideoPlayerScreen(
     var expandedIntro by rememberSaveable { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
     val title = remember(revision, state.title) { VideoPlay.book?.name ?: VideoPlay.videoTitle ?: state.title }
+    val videoMeta = remember(revision, state.mediaRevision) {
+        VideoMetaHelp.parse((VideoPlay.source as? RssSource)?.get("maMeta"))
+    }
     val episodes = remember(revision, state.mediaRevision) { VideoPlay.episodes.orEmpty() }
     val volumes = remember(revision) { VideoPlay.volumes.toList() }
     val catalog = remember(revision, VideoPlay.toc) {
@@ -162,6 +169,7 @@ fun VideoPlayerScreen(
                                         VideoAction(R.drawable.ic_read_aloud_speed, if (state.speed == 1f) "倍速" else "${state.speed}×", Color.White,
                                             enabled = state.prepared) { panel = "speed" }
                                         VideoAction(R.drawable.ic_translate, "字幕", Color.White) { panel = "subtitle" }
+                                        if (videoMeta.tags.isNotEmpty()) VideoAction(R.drawable.ic_star_border, "推荐", Color.White) { panel = "recommend" }
                                         if (VideoPlay.danmakuFile != null || !VideoPlay.danmakuStr.isNullOrBlank()) VideoAction(R.drawable.ic_video_danmaku,
                                             if (danmaku) "关弹幕" else "开弹幕", Color.White) { danmaku = !danmaku; VideoPlay.danmakuShow = danmaku }
                                         VideoAction(R.drawable.ic_float_window, "小窗", Color.White) { onAction(R.id.menu_float_window) }
@@ -175,6 +183,7 @@ fun VideoPlayerScreen(
                                     if (episodes.size > 1) VideoIcon(R.drawable.ic_skip_next, "下一集", { VideoPlaybackBridge.next(1) })
                                     VideoTextAction(if (state.speed == 1f) "倍速" else "${state.speed}×", enabled = state.prepared) { panel = "speed" }
                                     VideoTextAction("字幕") { panel = "subtitle" }
+                                    if (videoMeta.tags.isNotEmpty()) VideoTextAction("推荐") { panel = "recommend" }
                                     if (VideoPlay.danmakuFile != null || !VideoPlay.danmakuStr.isNullOrBlank()) {
                                         VideoTextAction(if (danmaku) "关弹幕" else "开弹幕") { danmaku = !danmaku; VideoPlay.danmakuShow = danmaku }
                                     }
@@ -218,6 +227,7 @@ fun VideoPlayerScreen(
                     VideoAction(R.drawable.ic_read_aloud_speed, if (state.speed == 1f) "倍速" else "${state.speed}×", ink,
                         enabled = state.prepared) { panel = "speed" }
                     VideoAction(R.drawable.ic_translate, "字幕", ink) { panel = "subtitle" }
+                    if (videoMeta.tags.isNotEmpty()) VideoAction(R.drawable.ic_star_border, "推荐", ink) { panel = "recommend" }
                     VideoAction(R.drawable.ic_video_portrait, "竖屏", ink) { onMode(VideoPresentation.IMMERSIVE) }
                     if (VideoPlay.danmakuFile != null || !VideoPlay.danmakuStr.isNullOrBlank()) {
                         VideoAction(R.drawable.ic_video_danmaku, if (danmaku) "关弹幕" else "开弹幕", ink) { danmaku = !danmaku; VideoPlay.danmakuShow = danmaku }
@@ -273,6 +283,19 @@ fun VideoPlayerScreen(
             onDone = { msg -> panel = ""; hint = msg },
             onDismiss = { panel = "" },
         )
+        "recommend" -> {
+            val activity = LocalContext.current as? AppCompatActivity
+            VideoRecommendSheet(
+                meta = videoMeta,
+                source = VideoPlay.source as? RssSource,
+                onOpen = { article ->
+                    if (activity != null) ReadRss.readRss(activity, article, VideoPlay.source as? RssSource)
+                    else hint = "无法切换视频"
+                },
+                onDone = { msg -> panel = ""; hint = msg },
+                onDismiss = { panel = "" },
+            )
+        }
         "episodes" -> VideoEpisodeSheet(catalog, panelVolume,
             VideoPlay.durVolumeIndex, VideoPlay.chapterInVolumeIndex, state.duration, onEpisode, { panel = "" })
         "settings" -> VideoSettings { panel = "" }
