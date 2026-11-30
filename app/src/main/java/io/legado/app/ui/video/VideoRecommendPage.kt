@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -39,8 +40,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 播放页推荐整页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
- * 占满播放页内容区（非弹窗），顶部带返回按钮。
+ * 播放页推荐页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
+ * 铺满播放页内容区（非弹窗），顶部带返回按钮。
+ *
+ * 结果区排在芯片区上方，保证"相似推荐"第一屏就可见；标签/演员/演员目录收在可折叠的芯片区里。
  */
 @Composable
 internal fun VideoRecommendPage(
@@ -63,6 +66,19 @@ internal fun VideoRecommendPage(
     var mode by remember { mutableStateOf("") } // 记录当前是推荐还是搜索，用于标题
     // 源里没有 videoMeta 时，用详情页解析出的类型/演员补全，避免推荐页只剩演员目录。
     var resolvedMeta by remember(meta) { mutableStateOf(meta) }
+    // 推荐/搜索的竞态控制：每次发起新请求自增，回调只在序号仍是最新时才落盘，
+    // 避免快速切换标签时先发后到的结果覆盖当前视图。
+    var requestSeq by remember { mutableStateOf(0) }
+    // 推荐结果的分页状态：记录当前标签、已翻到第几页、以及"没有更多"标记。
+    var currentTag by remember { mutableStateOf<VideoMetaHelp.Tag?>(null) }
+    var currentLabel by remember { mutableStateOf("") }
+    var pageIndex by remember { mutableStateOf(1) }
+    var currentKeyword by remember { mutableStateOf("") }
+    var noMore by remember { mutableStateOf(false) }
+    // 滚动到底部附近才触发翻页，避免进页面就连续加载十几页。
+    val scrollState = rememberScrollState()
+    // 演员目录单独计数，避免与推荐请求的 loading 相互干扰。
+    var actorSeq by remember { mutableStateOf(0) }
 
     // 图片防盗链只认 UA，显式带上源请求头，避免 sourceOrigin 未命中源时回落默认 UA 被拒。
     var imageHeaders by remember(source) { mutableStateOf<Map<String, String>?>(null) }
@@ -80,41 +96,59 @@ internal fun VideoRecommendPage(
     fun loadActors(nextPage: Int = 1) {
         val src = source ?: return
         if (loadingActors) return
+        val seq = actorSeq + 1
+        actorSeq = seq
         scope.launch {
             loadingActors = true
             actorError = null
             try {
                 val result = VideoMetaHelp.actors(src, nextPage)
+                if (seq != actorSeq) return@launch // 已有更新的请求，丢弃本次结果
                 actors = if (nextPage == 1) result else actors + result
                 actorPage = nextPage
                 if (result.isEmpty() && nextPage == 1) actorError = "演员目录暂无结果"
             } catch (e: Exception) {
+                if (seq != actorSeq) return@launch
                 actorError = "演员目录加载失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
-                loadingActors = false
+                if (seq == actorSeq) loadingActors = false
             }
         }
     }
 
-    fun load(tag: VideoMetaHelp.Tag, label: String) {
+    fun load(tag: VideoMetaHelp.Tag, label: String, page: Int = 1) {
         val src = source
         if (src == null) {
             error = "当前视频不是订阅源视频"
             return
         }
+        if (loading) return
+        val seq = requestSeq + 1
+        requestSeq = seq
+        // 记住当前标签与页码，后续"加载更多"沿用同一标签，避免翻页结果串到别的分类里。
+        if (page == 1) {
+            currentTag = tag
+            currentLabel = label
+            pageIndex = 1
+            noMore = false
+        }
         scope.launch {
             loading = true
             error = null
-            mode = "$label · ${tag.name}"
+            if (page == 1) mode = "$label · ${tag.name}"
             try {
-                // 演员优先走关键词搜索：演员页常返回 200 的 meta refresh 跳转壳，直链解析会得到 0 条。
-                articles = VideoMetaHelp.related(src, tag)
-                if (articles.isEmpty()) error = "没有找到相关视频"
+                val result = VideoMetaHelp.relatedPage(src, tag, page)
+                if (seq != requestSeq) return@launch
+                articles = if (page == 1) result else articles + result
+                if (result.isEmpty()) {
+                    if (page == 1) error = "没有找到相关视频" else noMore = true
+                }
             } catch (e: Exception) {
-                articles = emptyList()
-                error = "加载失败：${e.message}"
+                if (seq != requestSeq) return@launch
+                if (page == 1) articles = emptyList()
+                error = "加载失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
-                loading = false
+                if (seq == requestSeq) loading = false
             }
         }
     }
@@ -138,25 +172,57 @@ internal fun VideoRecommendPage(
         }
     }
 
-    fun search(keyword: String) {
+    fun search(keyword: String, page: Int = 1) {
         val src = source
         if (src == null) {
             error = "当前视频不是订阅源视频"
             return
         }
+        if (loading) return
+        val seq = requestSeq + 1
+        requestSeq = seq
+        // 关键词搜索同样支持翻页：记住关键词，让"加载更多"继续搜同一个词。
+        if (page == 1) {
+            currentTag = null
+            currentLabel = ""
+            currentKeyword = keyword
+            pageIndex = 1
+            noMore = false
+        }
         scope.launch {
             loading = true
             error = null
-            mode = "搜索 · $keyword"
+            if (page == 1) mode = "搜索 · $keyword"
             try {
-                articles = VideoMetaHelp.search(src, keyword)
-                if (articles.isEmpty()) error = "没有找到相关视频"
+                val result = VideoMetaHelp.search(src, keyword, page)
+                if (seq != requestSeq) return@launch
+                articles = if (page == 1) result else articles + result
+                if (result.isEmpty()) {
+                    if (page == 1) error = "没有找到相关视频" else noMore = true
+                }
             } catch (e: Exception) {
-                articles = emptyList()
-                error = "搜索失败：${e.message}"
+                if (seq != requestSeq) return@launch
+                if (page == 1) articles = emptyList()
+                error = "搜索失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
-                loading = false
+                if (seq == requestSeq) loading = false
             }
+        }
+    }
+
+    /** 加载下一页：沿用当前的标签或关键词，保证结果连贯。 */
+    /** 跳到指定页：沿用当前标签或关键词，避免分页结果串到别的分类里。 */
+    fun jumpTo(target: Int) {
+        if (loading) return
+        val page = target.coerceAtLeast(1)
+        if (page == pageIndex) return
+        val tag = currentTag
+        if (tag != null) {
+            pageIndex = page
+            load(tag, currentLabel, page)
+        } else if (currentKeyword.isNotBlank()) {
+            pageIndex = page
+            search(currentKeyword, page)
         }
     }
 
@@ -173,7 +239,7 @@ internal fun VideoRecommendPage(
         Modifier.fillMaxSize()
             .background(colors.surface)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 20.dp)
     ) {
         Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -186,99 +252,15 @@ internal fun VideoRecommendPage(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        if (resolvedMeta.tags.isNotEmpty()) {
-            Text("类型标签（点击搜索）", color = colors.muted, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp))
-            FlowRowSafe(
-                items = resolvedMeta.tags,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            ) { tag -> TagChip(tag.name, colors) { search(tag.name) } }
+        val actorFiltered = remember(actors, actorQuery) {
+            if (actorQuery.isBlank()) actors
+            else actors.filter { it.tag.name.contains(actorQuery.trim(), ignoreCase = true) }
         }
-        if (resolvedMeta.actors.isNotEmpty()) {
-            Text("演员（点击看作品）", color = colors.muted, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 12.dp))
-            FlowRowSafe(
-                items = resolvedMeta.actors,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            ) { actor -> TagChip(actor.name, colors) { load(actor, "演员作品") } }
-        }
-        if (resolvedMeta.tags.isEmpty() && resolvedMeta.actors.isEmpty()) {
-            Text("当前视频没有类型/演员信息（源在解析详情时未抓到）", color = colors.muted,
-                fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-        }
-        if (source != null && VideoMetaHelp.hasActorCatalog(source)) {
-            Text("演员目录（搜索演员，点击卡片查询作品）", color = colors.muted, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 14.dp))
-            val filteredActors = remember(actors, actorQuery) {
-                if (actorQuery.isBlank()) actors
-                else actors.filter { it.tag.name.contains(actorQuery.trim(), ignoreCase = true) }
-            }
-            OutlinedTextField(
-                value = actorQuery,
-                onValueChange = { actorQuery = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                placeholder = { Text("搜索已加载的演员姓名", fontSize = 13.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = colors.content, fontSize = 14.sp)
-            )
-            if (filteredActors.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    filteredActors.forEach { actor ->
-                        Column(
-                            Modifier.width(92.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.cell)
-                                .clickable { load(actor.tag, "演员作品") }
-                                .padding(7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            RssRemoteImage(
-                                imageUrl = actor.imageUrl,
-                                sourceOrigin = source?.sourceUrl,
-                                placeholder = R.drawable.image_rss_article,
-                                contentDescription = actor.tag.name,
-                                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(32.dp)),
-                                centerCrop = true,
-                                headers = imageHeaders
-                            )
-                            Text(actor.tag.name, Modifier.padding(top = 5.dp),
-                                color = colors.content, fontSize = 11.sp, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
-                            if (actor.worksCount.isNotBlank()) {
-                                Text(actor.worksCount, color = colors.muted, fontSize = 9.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                    Text(
-                        if (loadingActors) "加载中…" else "更多演员",
-                        modifier = Modifier.width(78.dp).height(100.dp)
-                            .clip(RoundedCornerShape(10.dp)).background(colors.cell)
-                            .clickable(enabled = !loadingActors) { loadActors(actorPage + 1) }
-                            .wrapContentHeight(Alignment.CenterVertically)
-                            .padding(horizontal = 8.dp),
-                        color = colors.accent, fontSize = 12.sp, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else if (loadingActors) {
-                Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.CenterStart) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
-                }
-            } else if (actorQuery.isNotBlank()) {
-                Text("当前目录中没有匹配的演员，可横向滑动并加载更多后继续搜索。", color = colors.muted,
-                    fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-            }
-        }
-        actorError?.let {
-            Text(it, Modifier.padding(top = 6.dp), color = colors.accent, fontSize = 12.sp)
-        }
+        val hasChipSection = resolvedMeta.tags.isNotEmpty() || resolvedMeta.actors.isNotEmpty() ||
+            (source != null && VideoMetaHelp.hasActorCatalog(source))
+        // 结果区直接在芯片区上方，保证"相似推荐"第一屏可见；芯片/演员目录是可折叠的次要信息。
         error?.let {
-            Text(it, Modifier.padding(top = 10.dp), color = colors.accent, fontSize = 13.sp, lineHeight = 18.sp)
+            Text(it, Modifier.padding(top = 6.dp), color = colors.accent, fontSize = 13.sp, lineHeight = 18.sp)
         }
         if (loading) {
             Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
@@ -286,7 +268,7 @@ internal fun VideoRecommendPage(
             }
         }
         if (!loading && articles.isNotEmpty()) {
-            Text("${articles.size} 条，点击切播", Modifier.padding(top = 12.dp),
+            Text("${articles.size} 条，点击切播", Modifier.padding(top = 10.dp),
                 color = colors.muted, fontSize = 12.sp)
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 articles.forEach { item ->
@@ -317,20 +299,148 @@ internal fun VideoRecommendPage(
                     }
                 }
             }
+            // 分页条：上一页 / 页码 / 下一页，点页码直接跳到该页。
+            if (articles.isNotEmpty() || pageIndex > 1) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PageStep(
+                        text = "上一页",
+                        enabled = pageIndex > 1 && !loading,
+                        active = false,
+                        colors = colors
+                    ) { jumpTo(pageIndex - 1) }
+                    // 页码窗口：始终显示当前页附近最多 5 个页码，避免页码过多撑爆宽度。
+                    val first = (pageIndex - 2).coerceAtLeast(1)
+                    val last = maxOf(first + 4, pageIndex + 2)
+                    for (p in first..last) {
+                        PageStep(
+                            text = p.toString(),
+                            enabled = !loading,
+                            active = p == pageIndex,
+                            colors = colors
+                        ) { if (p != pageIndex) jumpTo(p) }
+                    }
+                    PageStep(
+                        text = "下一页",
+                        enabled = !loading && !noMore,
+                        active = false,
+                        colors = colors
+                    ) { jumpTo(pageIndex + 1) }
+                }
+                if (loading) {
+                    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                    }
+                }
+            }
+        }
+        if (hasChipSection) {
+            if (resolvedMeta.tags.isNotEmpty()) {
+                    Text("类型标签（点击搜索）", color = colors.muted, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 8.dp))
+                    FlowRowSafe(
+                        items = resolvedMeta.tags,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) { tag -> TagChip(tag.name, colors) { search(tag.name) } }
+                }
+                if (resolvedMeta.actors.isNotEmpty()) {
+                    Text("演员（点击看作品）", color = colors.muted, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 12.dp))
+                    FlowRowSafe(
+                        items = resolvedMeta.actors,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) { actor -> TagChip(actor.name, colors) { load(actor, "演员作品") } }
+                }
+                if (source != null && VideoMetaHelp.hasActorCatalog(source)) {
+                    Text("演员目录（搜索演员，点击卡片查询作品）", color = colors.muted, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 14.dp))
+                    OutlinedTextField(
+                        value = actorQuery,
+                        onValueChange = { actorQuery = it },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        placeholder = { Text("搜索已加载的演员姓名", fontSize = 13.sp) },
+                        textStyle = androidx.compose.ui.text.TextStyle(color = colors.content, fontSize = 14.sp)
+                    )
+                    if (actorFiltered.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            actorFiltered.forEach { actor ->
+                                Column(
+                                    Modifier.width(92.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.cell)
+                                        .clickable { load(actor.tag, "演员作品") }
+                                        .padding(7.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    RssRemoteImage(
+                                        imageUrl = actor.imageUrl,
+                                        sourceOrigin = source.sourceUrl,
+                                        placeholder = R.drawable.image_rss_article,
+                                        contentDescription = actor.tag.name,
+                                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(32.dp)),
+                                        centerCrop = true,
+                                        headers = imageHeaders
+                                    )
+                                    Text(actor.tag.name, Modifier.padding(top = 5.dp),
+                                        color = colors.content, fontSize = 11.sp, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                    if (actor.worksCount.isNotBlank()) {
+                                        Text(actor.worksCount, color = colors.muted, fontSize = 9.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            Text(
+                                if (loadingActors) "加载中…" else "更多演员",
+                                modifier = Modifier.width(78.dp).height(100.dp)
+                                    .clip(RoundedCornerShape(10.dp)).background(colors.cell)
+                                    .clickable(enabled = !loadingActors) { loadActors(actorPage + 1) }
+                                    .wrapContentHeight(Alignment.CenterVertically)
+                                    .padding(horizontal = 8.dp),
+                                color = colors.accent, fontSize = 12.sp, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else if (loadingActors) {
+                        Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.CenterStart) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
+                        }
+                    } else if (actorQuery.isNotBlank()) {
+                        Text("当前目录中没有匹配的演员，可横向滑动并加载更多后继续搜索。", color = colors.muted,
+                            fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                    }
+                }
+                actorError?.let {
+                    Text(it, Modifier.padding(top = 6.dp), color = colors.accent, fontSize = 12.sp)
+                }
+                if (resolvedMeta.tags.isEmpty() && resolvedMeta.actors.isEmpty()) {
+                    Text("当前视频没有类型/演员信息（源在解析详情时未抓到）", color = colors.muted,
+                        fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                }
         }
     }
 }
 
-/** 横向排列的类型芯片（数量少，单行即可）。 */
+/** 类型/演员芯片，自动换行（FlowRow），避免一长条横向滚动导致后面的芯片看不见。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlowRowSafe(
     items: List<VideoMetaHelp.Tag>,
     modifier: Modifier = Modifier,
     content: @Composable (VideoMetaHelp.Tag) -> Unit
 ) {
-    Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items.forEach { content(it) }
     }
@@ -341,4 +451,31 @@ private fun TagChip(text: String, colors: VideoContentColors, onClick: () -> Uni
     Text(text, modifier = Modifier.clip(RoundedCornerShape(14.dp))
         .background(colors.cell).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
         color = colors.accent, fontSize = 12.sp, maxLines = 1)
+}
+
+/** 分页条按钮：当前页高亮，上一页/下一页不可用时置灰。 */
+@Composable
+private fun PageStep(
+    text: String,
+    enabled: Boolean,
+    active: Boolean,
+    colors: VideoContentColors,
+    onClick: () -> Unit,
+) {
+    Text(
+        text,
+        modifier = Modifier
+            .padding(horizontal = 3.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) colors.accent else colors.cell)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        color = when {
+            active -> colors.onAccent
+            !enabled -> colors.muted.copy(alpha = 0.5f)
+            else -> colors.content
+        },
+        fontSize = 13.sp,
+        maxLines = 1
+    )
 }

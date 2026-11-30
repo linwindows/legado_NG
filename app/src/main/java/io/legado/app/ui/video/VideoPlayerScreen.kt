@@ -81,8 +81,13 @@ fun VideoPlayerScreen(
             source.get("videoMeta").ifBlank { source.get("maMeta") }
         })
     }
-    // 源里通常没有 videoMeta，推荐入口改为常驻：详情页可现解析类型/演员，演员目录则直接可用。
-    val hasVideoRecommendations = rssSource != null
+    // 源里通常没有 videoMeta，但只要源配置了演员目录、或当前条目有详情页链接可现解析类型/演员，
+    // 推荐页就仍有内容可用。三者都没有时才隐藏入口，避免点进去只剩一句"没有类型/演员信息"。
+    val currentArticleLink = VideoPlay.currentArticle?.link
+    val hasVideoRecommendations = rssSource != null && (
+        videoMeta.tags.isNotEmpty() || videoMeta.actors.isNotEmpty() ||
+            VideoMetaHelp.hasActorCatalog(rssSource) || !currentArticleLink.isNullOrBlank()
+        )
     val episodes = remember(revision, state.mediaRevision) { VideoPlay.episodes.orEmpty() }
     val volumes = remember(revision) { VideoPlay.volumes.toList() }
     val catalog = remember(revision, VideoPlay.toc) {

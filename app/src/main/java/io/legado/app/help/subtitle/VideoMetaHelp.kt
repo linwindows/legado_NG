@@ -241,28 +241,34 @@ object VideoMetaHelp {
     private fun String.stripHtml(): String = replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ")
     private fun String.decodeHtml(): String = replace("&amp;", "&").replace("&quot;", "\\\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
 
-    /** 用类型的直链查询同类型视频（相似推荐）。 */
-    suspend fun recommend(source: RssSource, tag: Tag): List<RssArticle> {
+    /** 用类型的直链查询同类型视频（相似推荐）。page 从 1 开始，越大翻页越深。 */
+    suspend fun recommend(source: RssSource, tag: Tag, page: Int = 1): List<RssArticle> {
         val url = tag.url.ifBlank { throw IllegalStateException("该类型没有直链") }
-        return Rss.getArticlesAwait(tag.name, url, source, 1).first
+        return Rss.getArticlesAwait(tag.name, url, source, page).first
     }
 
     /**
      * 按标签取相关视频。演员标签优先走关键词搜索：演员页地址常是 200 的 meta refresh
      * 跳转壳，直链解析会得到 0 条；搜索接口稳定返回作品列表。
+     *
+     * 注意：分页必须整段沿用同一条路线。若第 1 页走搜索、后续页回落直链，两批数据
+     * 会混在一起，所以这里由调用方用 [relatedPage] 固定路线。
      */
-    suspend fun related(source: RssSource, tag: Tag): List<RssArticle> {
+    suspend fun related(source: RssSource, tag: Tag): List<RssArticle> = relatedPage(source, tag, 1)
+
+    /** 带分页的相关视频。搜索与直链共用同一条取数路线，保证翻页结果连续。 */
+    suspend fun relatedPage(source: RssSource, tag: Tag, page: Int): List<RssArticle> {
         if (!source.searchUrl.isNullOrBlank() && tag.name.isNotBlank()) {
-            val searched = runCatching { search(source, tag.name) }.getOrNull()
+            val searched = runCatching { search(source, tag.name, page) }.getOrNull()
             if (!searched.isNullOrEmpty()) return searched
         }
-        return recommend(source, tag)
+        return recommend(source, tag, page)
     }
 
     /** 用类型名走订阅源 searchUrl 搜索（关键词搜索）。 */
-    suspend fun search(source: RssSource, keyword: String): List<RssArticle> {
+    suspend fun search(source: RssSource, keyword: String, page: Int = 1): List<RssArticle> {
         val searchUrl = source.searchUrl
         if (searchUrl.isNullOrBlank()) throw IllegalStateException("当前源未配置搜索")
-        return Rss.getArticlesAwait("搜索", searchUrl, source, 1, keyword.trim()).first
+        return Rss.getArticlesAwait("搜索", searchUrl, source, page, keyword.trim()).first
     }
 }

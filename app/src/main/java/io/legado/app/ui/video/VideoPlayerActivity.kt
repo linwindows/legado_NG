@@ -151,6 +151,28 @@ class VideoPlayerActivity : VMBaseActivity<ComposeActivityBinding, VideoPlayerVi
         if (it.resultCode == RESULT_OK) viewModel.upSource { revision++ }
     }
 
+    /**
+     * 播放 Activity 是 singleTask：从推荐页点选另一部作品时不会再走 onActivityCreated，
+     * 这里必须重新初始化源并播放，否则播放内容会停留在上一部。
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val sourceKey = intent.getStringExtra("sourceKey") ?: return
+        val sourceType = intent.getIntExtra("sourceType", 0)
+        val record = intent.getStringExtra("record")
+        // 同一条目重复点选时不必重播
+        if (sourceKey == VideoPlay.source?.getKey() && record == VideoPlay.currentArticle?.link) return
+        VideoPlay.videoUrl = intent.getStringExtra("videoUrl")
+        VideoPlay.videoTitle = intent.getStringExtra("videoTitle")
+        if (!VideoPlay.initSource(sourceKey, sourceType, intent.getStringExtra("bookUrl"), record)) {
+            finish()
+            return
+        }
+        revision++
+        VideoPlay.startPlay(VideoPlaybackBridge)
+    }
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         val continuing = (!intent.getBooleanExtra("isNew", true) || savedInstanceState != null) && VideoPlay.source != null
         if (!continuing) {
