@@ -2,7 +2,7 @@
 id: video_subscription_actor_catalog
 name: 视频订阅演员目录改造
 description: 用于在阅读 Legado NG 中将视频 RSS 订阅改造成通用演员目录与视频推荐格式，尤其适用于导入旧版订阅备份后迁移 MissAV 风格来源。涵盖源规则检查、目录配置、元数据兼容与验收。
-version: 2
+version: 3
 ---
 
 # 视频订阅演员目录改造
@@ -51,7 +51,7 @@ Persistence contract, as implemented in `VideoMetaHelp.parse`:
 
 - Keep old source behavior intact when actor catalog configuration is absent; hide the catalog UI for that source.
 - Never convert actor directory entries into video articles just to display a catalog.
-- Keep actor search local to loaded actor names. Clicking an actor card loads works through that actor's direct URL.
+- Actor search must stay remote. A directory can have 1000+ pages (MissAV: 1437 pages x 24 actors), so filtering loaded names can never find a mid-list actor. Use `{{key}}` in the catalog `url` when the site supports keyword search; otherwise fall back to the source `searchUrl` and extract actors from work detail pages. See "Actor Catalogue Search" below.
 - Preserve existing site host selection, cookies, headers, search rules, media extraction, and category URLs.
 - For legacy MissAV configs, the app can infer the catalog URL from a `演员目录::` or historical `女优一览::` `sortUrl` entry and use the legacy MissAV selectors.
 - For similar MissAV mirrors, validate the actual HTML and paths before reusing selectors; do not assume all mirrors share the same markup.
@@ -67,12 +67,35 @@ These apply to `ruleArticles` / `ruleTitle` / `rulePubDate` / `ruleImage` on vid
 - A `@js:` tail such as `@text@js:(typeof Clean==="function"?Clean(result):result)` can call a helper from the source's `jsLib`, because `SharedJsScope` evaluates `jsLib` into the shared scope before rules run.
 - Verify against the live page HTML before and after the change: count cards, assert one title / one duration / one cover per card, and check no `\n` survives in the title.
 
+## Recommendation Pitfalls
+
+The player-page recommendation list is populated from `videoMeta`, and in practice the app takes `tags[0]` and calls the source's `searchUrl` with it. Two failures follow directly from that, and both look like "recommendation is empty" rather than an error.
+
+- **`searchUrl` must follow the source's dynamic host.** Copying a source often leaves a stale `eval(sourceComment)` or a hard-coded host pointing at a different site's domain. Every other rule may still use the live line and keep working, so only search breaks — and only recommendations go blank. Rewrite `searchUrl` in terms of the source's own base helper (`{{JB_base()}}/search/{{key}}/`) and verify with a real query, not by reading the rule.
+- **`videoMeta` tags must be site-searchable.** `<meta name="keywords">` on these sites mixes real tags with theme **category names**. Category names do not appear in titles or actor fields, so `/search/<category-name>/` returns zero results even though the category listing page is full. Verify each candidate word by requesting the search URL and counting parsed items: a tag is usable only if the count is non-zero. Strip the category vocabulary before writing `videoMeta`, and fall back to the first surviving tag so the array is never empty.
+- **Write both `videoMeta` and `maMeta`, and include `t`/`a` alongside `tags`/`actors`.** The reader accepts either variable and either key set; emitting all four costs nothing and removes an entire class of "wrote the data but nothing shows" failures.
+- **First-entry emptiness is a render-order problem, not a data problem.** `ruleContent` runs when the body is parsed, which happens after the recommendation area renders, so the variable is still empty on the first visit. If the data must exist before that, write it earlier: a side effect inside `ruleImage` (evaluated once per list item) can pre-seed a tag derived from the current list page's category, guarded by an "is it already set" check so it never overwrites real data. Map category slugs to *searchable* tags in that fallback, not to the category's own display name.
+
+## Debugging Pitfalls
+
+- **Native subscription debug does not necessarily fetch the article URL.** Its content stage may request the source's own address, so a rule that looks correct there can still fail in real playback. Do not conclude a content rule works from debug alone.
+- **Use `java.log` for field diagnostics.** Logging `baseUrl`, the length of `result`, and whether the extraction regex matched turns "it doesn't work" into a specific cause in one run; read the lines back with the debug-log tool. Remove the logging once stable.
+- **A missing media request in the network log does not mean playback failed.** ExoPlayer uses its own stack and bypasses the app's HTTP interceptors, so m3u8 requests never appear there. Judge playback by whether it plays.
+- **TLS handshake failures masquerade as rule bugs.** `SSLHandshakeException: connection closed` on every URL means the line is down; the content rule then returns empty and the app reports "no direct link". Recheck connectivity before touching any rule.
+- **A comma inside the media URL is usually a red herring.** The `url,{options}` syntax is split on `,{`, so paths containing bare commas are safe. Prefer moving headers into the source's `header` field anyway — it is simpler and removes the doubt.
+
+## Actor Catalogue Search
+
+- **Directory pages and per-actor work pages use different URL shapes.** A directory is `/models/<page>/` while one actor's works are `/models/<slug>/<page>/`. Reusing the directory template for an actor's list silently jumps back to the global directory, which looks like "wrong page number, wrong items". Build `ruleNextPage` from the current path segments instead of a single regex.
+- **Pages without pagination elements must return an empty next-page value.** An actor with a single work has no pager at all; returning any URL there sends the reader to an unrelated page.
+- **Do not configure `imageSelector` when the site has no actor portraits.** Check the card markup first: a text avatar is a plain `div` with no `img`, no `data-src`, and no inline `style`, so any selector returns empty and the UI shows broken placeholders. Report this as a site data limitation, not a rule defect.
+
 ## Validation Checklist
 
 - Confirm source backup exists and compare source name and URL after migration.
 - Confirm the catalog URL resolves to the intended actor listing page and pagination changes the page number.
 - Confirm parsed entries have non-empty name and direct works URL; verify avatars and work counts when configured.
-- Confirm actor search filters names only and does not invoke site work search.
+- Confirm actor search reaches the site (not a local filter): search a name that is not in the first page of the directory and assert a non-empty result. Confirm the search path degrades to work search only when the directory has no keyword endpoint.
 - Confirm selecting an actor loads that actor's works and normal category/search behavior still works.
 - Confirm after any article rule change that cached articles were purged, because old rows keep the dirty title until the source refetches.
 - Run `git diff --check` and the project's debug APK build. Install only when a device is listed by ADB; verify the recommendation page on device.
