@@ -94,6 +94,8 @@ internal fun VideoRecommendPage(
     var currentKeyword by remember { mutableStateOf("") }
     // 结果列表固定高度、内部滑动，翻页只点按钮：一页显示 PAGE_SIZE 条，换页时直接替换。
     val listState = rememberLazyListState()
+    // 只有页号真的变了才回顶：加载失败时页号不变，列表保持原位置，不会白滚一下。
+    LaunchedEffect(pageIndex) { listState.scrollToItem(0) }
 
     // 演员目录单独计数，避免与推荐请求的 loading 相互干扰。
     var actorSeq by remember { mutableStateOf(0) }
@@ -314,8 +316,7 @@ internal fun VideoRecommendPage(
             load(tag, currentLabel, page)
         } else if (currentKeyword.isNotBlank()) {
             search(currentKeyword, page)
-        } else return
-        scope.launch { listState.scrollToItem(0) }
+        }
     }
 
     LaunchedEffect(Unit) {
