@@ -41,6 +41,9 @@ import io.legado.app.help.subtitle.VideoMetaHelp
 import io.legado.app.ui.rss.RssRemoteImage
 import kotlinx.coroutines.launch
 
+/** 每次展示多少条推荐。站点一页通常 12 条，这里只铺一屏，翻页动作放在列表末尾。 */
+private const val PAGE_ROWS = 6
+
 /**
  * 播放页推荐页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
  * 铺满播放页内容区（非弹窗），顶部带返回按钮。
@@ -83,6 +86,11 @@ internal fun VideoRecommendPage(
     // 当前结果确实是一次翻页/搜索产生的才显示页码条，避免首屏空列表也出现"第 1 页"。
     var pageMode by remember { mutableStateOf("") } // "" / "tag" / "search"
     var currentKeyword by remember { mutableStateOf("") }
+    // 站点一页通常给 12 条，全铺开要点很久才翻页；这里按 PAGE_ROWS 切成"显示片"，
+    // 片内直接换，片用完才真的取下一站点的页。pageBlocks 缓存页面原始结果，切片不再发请求。
+    var displayOffset by remember { mutableStateOf(0) }
+    // 站点页号 -> 该页原始结果，切片时不再重复请求。
+    var pageBlocks by remember { mutableStateOf<Map<Int, List<RssArticle>>>(emptyMap()) }
     // 滚动到底部附近才触发翻页，避免进页面就连续加载十几页。
     val scrollState = rememberScrollState()
     // 演员目录单独计数，避免与推荐请求的 loading 相互干扰。
@@ -157,6 +165,18 @@ internal fun VideoRecommendPage(
         }
     }
 
+    /**
+     * 把站点第 page 页里从 offset 开始的 PAGE_ROWS 条放进列表。
+     * 只有"显示片"变化，列表长度因此稳定在一屏内，翻页按钮也始终紧跟在最后一条下面。
+     */
+    fun showPage(page: Int, offset: Int) {
+        val block = pageBlocks[page].orEmpty()
+        displayOffset = offset
+        articles = block.drop(offset).take(PAGE_ROWS)
+        pageIndex = page
+        scope.launch { scrollState.scrollTo(0) }
+    }
+
     fun load(tag: VideoMetaHelp.Tag, label: String, page: Int = 1, allowFallback: Boolean = false) {
         val src = source
         if (src == null) {
@@ -172,17 +192,17 @@ internal fun VideoRecommendPage(
             currentLabel = label
             pageIndex = 1
             pageMode = "tag"
+            pageBlocks = emptyMap()
         }
         scope.launch {
             loading = true
             error = null
             if (page == 1) mode = "$label · ${tag.name}"
             try {
-                val result = VideoMetaHelp.relatedPage(src, tag, page)
+                val pageArticles = VideoMetaHelp.relatedPage(src, tag, page)
                 if (seq != requestSeq) return@launch
-                // 翻页是"换一页"而不是"加载更多"：直接替换列表，避免旧页结果堆在下面。
-                articles = result
-                pageIndex = page
+                var result = pageArticles
+
                 if (result.isEmpty()) {
                     // 直链常被站点收回(404)，或演员/类型页只是跳转壳；退一步用标签名搜索。
                     val fallback = if (allowFallback && tag.name.isNotBlank() && !src.searchUrl.isNullOrBlank()) {
@@ -190,7 +210,7 @@ internal fun VideoRecommendPage(
                     } else emptyList()
                     if (seq != requestSeq) return@launch
                     if (fallback.isNotEmpty()) {
-                        articles = fallback
+                        result = fallback
                         mode = "搜索 · ${tag.name}"
                     } else if (page == 1) {
                         error = "该标签没有可用的列表"
@@ -198,6 +218,9 @@ internal fun VideoRecommendPage(
                         error = "第 $page 页没有结果"
                     }
                 }
+                // 翻页是"换一页"而不是"加载更多"：直接替换列表，避免旧页结果堆在下面。
+                pageBlocks = pageBlocks.toMutableMap().apply { put(page, result) }
+                showPage(page, 0)
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
                 if (page == 1) articles = emptyList()
@@ -267,6 +290,7 @@ internal fun VideoRecommendPage(
             currentKeyword = keyword
             pageIndex = 1
             pageMode = "search"
+            pageBlocks = emptyMap()
         }
         scope.launch {
             loading = true
@@ -275,11 +299,11 @@ internal fun VideoRecommendPage(
             try {
                 val result = VideoMetaHelp.search(src, keyword, page)
                 if (seq != requestSeq) return@launch
-                articles = result
-                pageIndex = page
                 if (result.isEmpty()) {
                     if (page == 1) error = "没有找到相关视频" else error = "第 $page 页没有结果"
                 }
+                pageBlocks = pageBlocks.toMutableMap().apply { put(page, result) }
+                showPage(page, 0)
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
                 if (page == 1) articles = emptyList()
@@ -290,21 +314,40 @@ internal fun VideoRecommendPage(
         }
     }
 
-    /**
-     * 跳到指定页：沿用当前标签或关键词，避免分页结果串到别的分类里。
-     * 页码是"换页"语义，结果直接替换；滚回顶部让用户看到第一屏。
-     */
-    fun jumpTo(target: Int) {
+    /** 本站点页还有剩余条目就先切片；切完了再取下一站点页。offset 到 chunk 末尾即条件成立。 */
+    fun nextSlice() {
         if (loading) return
-        val page = target.coerceAtLeast(1)
-        if (page == pageIndex) return
+        val block = pageBlocks[pageIndex].orEmpty()
+        val nextOffset = displayOffset + PAGE_ROWS
+        if (nextOffset < block.size) {
+            showPage(pageIndex, nextOffset)
+            return
+        }
+        val hasNext = (currentTag != null || currentKeyword.isNotBlank())
+        if (!hasNext) return
         val tag = currentTag
-        if (tag != null) {
-            load(tag, currentLabel, page)
-        } else if (currentKeyword.isNotBlank()) {
-            search(currentKeyword, page)
-        } else return
-        scope.launch { scrollState.scrollTo(0) }
+        if (tag != null) load(tag, currentLabel, pageIndex + 1) else search(currentKeyword, pageIndex + 1)
+    }
+
+    /** 上一屏：退回本站点页的上一片，没有则回上一站点页的最后一片。 */
+    fun prevSlice() {
+        if (loading) return
+        val curOffset = displayOffset
+        if (curOffset >= PAGE_ROWS) {
+            showPage(pageIndex, curOffset - PAGE_ROWS)
+            return
+        }
+        if (pageIndex <= 1) return
+        val prev = pageIndex - 1
+        val remaining = pageBlocks[prev].orEmpty()
+        if (remaining.isNotEmpty()) {
+            // 已知上一页内容：直接定位到最后一片。
+            val lastOffset = ((remaining.size - 1) / PAGE_ROWS) * PAGE_ROWS
+            showPage(prev, lastOffset)
+            return
+        }
+        val tag = currentTag
+        if (tag != null) load(tag, currentLabel, prev) else search(currentKeyword, prev)
     }
 
     LaunchedEffect(Unit) {
@@ -339,7 +382,7 @@ internal fun VideoRecommendPage(
                 )
                 if (!loading && articles.isNotEmpty()) {
                     Text(
-                        "第 $pageIndex 页 · ${articles.size} 条 · 点击切播",
+                        "第 $pageIndex 页 · 本屏 ${articles.size} 条 · 点击切播",
                         color = colors.muted, fontSize = 11.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -355,39 +398,6 @@ internal fun VideoRecommendPage(
 
         StatusBanner(error, resolvingMeta && articles.isEmpty(), loading, colors)
 
-        // 分页条放在列表上方：换页后结果替换，页码始终在第一屏可见。
-        if (pageMode.isNotBlank()) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PageStep(
-                    text = "上一页",
-                    enabled = pageIndex > 1 && !loading,
-                    active = false,
-                    colors = colors
-                ) { jumpTo(pageIndex - 1) }
-                // 页码窗口：始终显示当前页附近最多 5 个页码，避免页码过多撑爆宽度。
-                val first = (pageIndex - 2).coerceAtLeast(1)
-                val last = maxOf(first + 4, pageIndex + 2)
-                for (p in first..last) {
-                    PageStep(
-                        text = p.toString(),
-                        enabled = !loading,
-                        active = p == pageIndex,
-                        colors = colors
-                    ) { if (p != pageIndex) jumpTo(p) }
-                }
-                PageStep(
-                    text = "下一页",
-                    enabled = !loading && articles.isNotEmpty(),
-                    active = false,
-                    colors = colors
-                ) { jumpTo(pageIndex + 1) }
-            }
-        }
-
         if (articles.isNotEmpty()) {
             Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 articles.forEach { item ->
@@ -399,6 +409,31 @@ internal fun VideoRecommendPage(
             }
         } else if (!loading && !resolvingMeta && error == null) {
             EmptyHint("没有可展示的推荐，试试上面的标签或演员。", colors)
+        }
+
+        // 分页条紧跟在最后一条结果下面：一屏只放 PAGE_ROWS 条，滚到底就正好看到翻页。
+        if (pageMode.isNotBlank() && (articles.isNotEmpty() || pageIndex > 1)) {
+            val blockSize = pageBlocks[pageIndex].orEmpty().size
+            val hasPrev = pageIndex > 1 || displayOffset >= PAGE_ROWS
+            val hasNext = displayOffset + PAGE_ROWS < blockSize ||
+                (blockSize > 0 && (currentTag != null || currentKeyword.isNotBlank()))
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PageStep("上一页", enabled = hasPrev && !loading, active = false, colors = colors,
+                    onClick = ::prevSlice)
+                PageStep(
+                    text = "第 $pageIndex 页",
+                    enabled = false,
+                    active = true,
+                    colors = colors,
+                    onClick = {}
+                )
+                PageStep("下一页", enabled = hasNext && !loading, active = false, colors = colors,
+                    onClick = ::nextSlice)
+            }
         }
 
         if (hasChipSection) {
