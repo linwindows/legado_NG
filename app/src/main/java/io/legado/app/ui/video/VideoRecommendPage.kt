@@ -152,7 +152,7 @@ internal fun VideoRecommendPage(
         }
     }
 
-    fun load(tag: VideoMetaHelp.Tag, label: String, page: Int = 1) {
+    fun load(tag: VideoMetaHelp.Tag, label: String, page: Int = 1, allowFallback: Boolean = false) {
         val src = source
         if (src == null) {
             error = "当前视频不是订阅源视频"
@@ -179,9 +179,18 @@ internal fun VideoRecommendPage(
                 articles = result
                 pageIndex = page
                 if (result.isEmpty()) {
-                    if (page == 1) error = "没有找到相关视频" else {
+                    // 直链常被站点收回(404)，或演员/类型页只是跳转壳；退一步用标签名搜索。
+                    val fallback = if (allowFallback && tag.name.isNotBlank() && !src.searchUrl.isNullOrBlank()) {
+                        runCatching { VideoMetaHelp.search(src, tag.name, page) }.getOrNull().orEmpty()
+                    } else emptyList()
+                    if (seq != requestSeq) return@launch
+                    if (fallback.isNotEmpty()) {
+                        articles = fallback
+                        mode = "搜索 · ${tag.name}"
+                    } else if (page == 1) {
+                        error = "该标签没有可用的列表"
+                    } else {
                         error = "第 $page 页没有结果"
-                        pageIndex = page
                     }
                 }
             } catch (e: Exception) {
@@ -194,22 +203,34 @@ internal fun VideoRecommendPage(
         }
     }
 
-    fun nextRecommend(metaData: VideoMetaHelp.Meta) {
+    fun nextRecommend(metaData: VideoMetaHelp.Meta, allowFallback: Boolean = false) {
         if (articles.isNotEmpty() || loading) return
-        metaData.tags.firstOrNull()?.let { load(it, "相似推荐") }
-            ?: metaData.actors.firstOrNull()?.let { load(it, "演员作品") }
+        metaData.tags.firstOrNull()?.let {
+            load(it, "相似推荐", allowFallback = allowFallback)
+        } ?: metaData.actors.firstOrNull()?.let {
+            load(it, "演员作品", allowFallback = allowFallback)
+        }
     }
 
+    /**
+     * 补全类型/演员元数据。源里通常没有 videoMeta，而 meta 非空也只代表"有标签"，
+     * 直链失效或关键词搜索返回空时列表同样会空——所以只要还没拿到列表就尝试补全，
+     * 并在补全后兜底发一次推荐请求。
+     */
     fun fullfillMeta() {
         val src = source
         val link = currentLink
-        if (src == null || link.isNullOrBlank()) return
-        if (meta.tags.isNotEmpty() || meta.actors.isNotEmpty()) return
+        if (src == null || link.isNullOrBlank()) {
+            if (link.isNullOrBlank() && src != null) {
+                error = error ?: "当前播放条目不可用，无法解析标签"
+            }
+            return
+        }
         scope.launch {
             val detail = runCatching { VideoMetaHelp.detailTags(src, link) }.getOrNull()
                 ?: return@launch
             if (!detail.isEmpty) resolvedMeta = detail.toMeta()
-            nextRecommend(resolvedMeta)
+            nextRecommend(resolvedMeta, allowFallback = true)
         }
     }
 
@@ -270,9 +291,9 @@ internal fun VideoRecommendPage(
     }
 
     LaunchedEffect(Unit) {
-        (if (meta.tags.isNotEmpty() || meta.actors.isNotEmpty()) meta else null)?.let {
-            meta.tags.firstOrNull()?.let { load(it, "相似推荐") }
-                ?: meta.actors.firstOrNull()?.let { load(it, "演员作品") }
+        // meta 为空时 fullfillMeta 会先解析详情页再发请求，这里不必重复触发。
+        if (meta.tags.isNotEmpty() || meta.actors.isNotEmpty()) {
+            nextRecommend(meta, allowFallback = true)
         }
         loadActors(1)
         fullfillMeta()
