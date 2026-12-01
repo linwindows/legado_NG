@@ -78,8 +78,9 @@ internal fun VideoRecommendPage(
     var currentTag by remember { mutableStateOf<VideoMetaHelp.Tag?>(null) }
     var currentLabel by remember { mutableStateOf("") }
     var pageIndex by remember { mutableStateOf(1) }
+    // 当前结果确实是一次翻页/搜索产生的才显示页码条，避免首屏空列表也出现"第 1 页"。
+    var pageMode by remember { mutableStateOf("") } // "" / "tag" / "search"
     var currentKeyword by remember { mutableStateOf("") }
-    var noMore by remember { mutableStateOf(false) }
     // 滚动到底部附近才触发翻页，避免进页面就连续加载十几页。
     val scrollState = rememberScrollState()
     // 演员目录单独计数，避免与推荐请求的 loading 相互干扰。
@@ -160,12 +161,12 @@ internal fun VideoRecommendPage(
         if (loading) return
         val seq = requestSeq + 1
         requestSeq = seq
-        // 记住当前标签与页码，后续"加载更多"沿用同一标签，避免翻页结果串到别的分类里。
+        // 记住当前标签与页码，翻页沿用同一标签，避免结果串到别的分类里。
         if (page == 1) {
             currentTag = tag
             currentLabel = label
             pageIndex = 1
-            noMore = false
+            pageMode = "tag"
         }
         scope.launch {
             loading = true
@@ -174,9 +175,14 @@ internal fun VideoRecommendPage(
             try {
                 val result = VideoMetaHelp.relatedPage(src, tag, page)
                 if (seq != requestSeq) return@launch
-                articles = if (page == 1) result else articles + result
+                // 翻页是"换一页"而不是"加载更多"：直接替换列表，避免旧页结果堆在下面。
+                articles = result
+                pageIndex = page
                 if (result.isEmpty()) {
-                    if (page == 1) error = "没有找到相关视频" else noMore = true
+                    if (page == 1) error = "没有找到相关视频" else {
+                        error = "第 $page 页没有结果"
+                        pageIndex = page
+                    }
                 }
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
@@ -222,7 +228,7 @@ internal fun VideoRecommendPage(
             currentLabel = ""
             currentKeyword = keyword
             pageIndex = 1
-            noMore = false
+            pageMode = "search"
         }
         scope.launch {
             loading = true
@@ -231,9 +237,10 @@ internal fun VideoRecommendPage(
             try {
                 val result = VideoMetaHelp.search(src, keyword, page)
                 if (seq != requestSeq) return@launch
-                articles = if (page == 1) result else articles + result
+                articles = result
+                pageIndex = page
                 if (result.isEmpty()) {
-                    if (page == 1) error = "没有找到相关视频" else noMore = true
+                    if (page == 1) error = "没有找到相关视频" else error = "第 $page 页没有结果"
                 }
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
@@ -245,20 +252,21 @@ internal fun VideoRecommendPage(
         }
     }
 
-    /** 加载下一页：沿用当前的标签或关键词，保证结果连贯。 */
-    /** 跳到指定页：沿用当前标签或关键词，避免分页结果串到别的分类里。 */
+    /**
+     * 跳到指定页：沿用当前标签或关键词，避免分页结果串到别的分类里。
+     * 页码是"换页"语义，结果直接替换；滚回顶部让用户看到第一屏。
+     */
     fun jumpTo(target: Int) {
         if (loading) return
         val page = target.coerceAtLeast(1)
         if (page == pageIndex) return
         val tag = currentTag
         if (tag != null) {
-            pageIndex = page
             load(tag, currentLabel, page)
         } else if (currentKeyword.isNotBlank()) {
-            pageIndex = page
             search(currentKeyword, page)
-        }
+        } else return
+        scope.launch { scrollState.scrollTo(0) }
     }
 
     LaunchedEffect(Unit) {
@@ -302,8 +310,40 @@ internal fun VideoRecommendPage(
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
             }
         }
+        // 分页条放在列表上方：换页后结果替换，页码始终在第一屏可见。
+        if (pageMode.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PageStep(
+                    text = "上一页",
+                    enabled = pageIndex > 1 && !loading,
+                    active = false,
+                    colors = colors
+                ) { jumpTo(pageIndex - 1) }
+                // 页码窗口：始终显示当前页附近最多 5 个页码，避免页码过多撑爆宽度。
+                val first = (pageIndex - 2).coerceAtLeast(1)
+                val last = maxOf(first + 4, pageIndex + 2)
+                for (p in first..last) {
+                    PageStep(
+                        text = p.toString(),
+                        enabled = !loading,
+                        active = p == pageIndex,
+                        colors = colors
+                    ) { if (p != pageIndex) jumpTo(p) }
+                }
+                PageStep(
+                    text = "下一页",
+                    enabled = !loading && articles.isNotEmpty(),
+                    active = false,
+                    colors = colors
+                ) { jumpTo(pageIndex + 1) }
+            }
+        }
         if (!loading && articles.isNotEmpty()) {
-            Text("${articles.size} 条，点击切播", Modifier.padding(top = 10.dp),
+            Text("第 $pageIndex 页 · ${articles.size} 条，点击切播", Modifier.padding(top = 10.dp),
                 color = colors.muted, fontSize = 12.sp)
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 articles.forEach { item ->
@@ -331,43 +371,6 @@ internal fun VideoRecommendPage(
                                     color = colors.muted, fontSize = 11.sp)
                             }
                         }
-                    }
-                }
-            }
-            // 分页条：上一页 / 页码 / 下一页，点页码直接跳到该页。
-            if (articles.isNotEmpty() || pageIndex > 1) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PageStep(
-                        text = "上一页",
-                        enabled = pageIndex > 1 && !loading,
-                        active = false,
-                        colors = colors
-                    ) { jumpTo(pageIndex - 1) }
-                    // 页码窗口：始终显示当前页附近最多 5 个页码，避免页码过多撑爆宽度。
-                    val first = (pageIndex - 2).coerceAtLeast(1)
-                    val last = maxOf(first + 4, pageIndex + 2)
-                    for (p in first..last) {
-                        PageStep(
-                            text = p.toString(),
-                            enabled = !loading,
-                            active = p == pageIndex,
-                            colors = colors
-                        ) { if (p != pageIndex) jumpTo(p) }
-                    }
-                    PageStep(
-                        text = "下一页",
-                        enabled = !loading && !noMore,
-                        active = false,
-                        colors = colors
-                    ) { jumpTo(pageIndex + 1) }
-                }
-                if (loading) {
-                    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                     }
                 }
             }
