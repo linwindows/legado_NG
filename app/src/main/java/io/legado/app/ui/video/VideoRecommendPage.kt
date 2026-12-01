@@ -35,9 +35,7 @@ import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.subtitle.VideoMetaHelp
 import io.legado.app.ui.rss.RssRemoteImage
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 播放页推荐页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
@@ -86,18 +84,19 @@ internal fun VideoRecommendPage(
     // 演员目录单独计数，避免与推荐请求的 loading 相互干扰。
     var actorSeq by remember { mutableStateOf(0) }
 
-    // 图片防盗链只认 UA，显式带上源请求头，避免 sourceOrigin 未命中源时回落默认 UA 被拒。
-    var imageHeaders by remember(source) { mutableStateOf<Map<String, String>?>(null) }
-    LaunchedEffect(source) {
-        imageHeaders = source?.let { src ->
-            withContext(Dispatchers.IO) {
+    // 图片防盗链只认 UA，显式带上源请求头。用 remember 同步推导，避免首帧
+    // 图片在 header 还没就绪时以默认 UA 发请求被 403 后再重试闪一下。
+    val imageHeaders by remember(source) {
+        mutableStateOf(
+            source?.let { src ->
                 runCatching { src.getHeaderMap() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: mapOf(AppConst.UA_NAME to AppConfig.userAgent)
             }
-        }
-        if (imageHeaders == null && source != null) {
-            imageHeaders = mapOf(AppConst.UA_NAME to AppConfig.userAgent)
-        }
+        )
     }
+    // 元数据补全期间"首屏无列表"是正常的：此时显示进度而不是空列表或错误文案。
+    var resolvingMeta by remember(currentLink) { mutableStateOf(false) }
 
     fun loadActors(nextPage: Int = 1) {
         val src = source ?: return
@@ -226,11 +225,23 @@ internal fun VideoRecommendPage(
             }
             return
         }
+        resolvingMeta = true
         scope.launch {
-            val detail = runCatching { VideoMetaHelp.detailTags(src, link) }.getOrNull()
-                ?: return@launch
-            if (!detail.isEmpty) resolvedMeta = detail.toMeta()
-            nextRecommend(resolvedMeta, allowFallback = true)
+            try {
+                val detail = runCatching { VideoMetaHelp.detailTags(src, link) }.getOrNull()
+                if (detail == null) {
+                    error = error ?: "解析作品详情失败"
+                    return@launch
+                }
+                if (!detail.isEmpty) resolvedMeta = detail.toMeta()
+                nextRecommend(resolvedMeta, allowFallback = true)
+                // 详情页里既没有类型也没有演员时，推荐无从谈起，直接说清楚。
+                if (articles.isEmpty() && detail.isEmpty) {
+                    error = error ?: "详情页没有类型或演员，无法推荐"
+                }
+            } finally {
+                resolvingMeta = false
+            }
         }
     }
 
@@ -325,6 +336,10 @@ internal fun VideoRecommendPage(
         // 结果区直接在芯片区上方，保证"相似推荐"第一屏可见；芯片/演员目录是可折叠的次要信息。
         error?.let {
             Text(it, Modifier.padding(top = 6.dp), color = colors.accent, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        if (resolvingMeta && articles.isEmpty()) {
+            Text("正在解析当前作品的类型与演员…", Modifier.padding(top = 10.dp),
+                color = colors.muted, fontSize = 12.sp)
         }
         if (loading) {
             Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
