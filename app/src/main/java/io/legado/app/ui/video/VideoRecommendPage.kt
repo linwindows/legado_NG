@@ -44,8 +44,11 @@ import io.legado.app.help.subtitle.VideoMetaHelp
 import io.legado.app.ui.rss.RssRemoteImage
 import kotlinx.coroutines.launch
 
-/** 列表最小高度：条数少时也留出可下滑的区域，否则拉不到底就一直不续页。 */
-private val LIST_MIN_HEIGHT = 240.dp
+/** 每页显示的条数。站点一页通常也是 12 条，这里按页截断，换页时整页替换。 */
+private const val PAGE_SIZE = 12
+
+/** 列表固定高度：内容在列表内部滑动，页面本身不滚动。 */
+private val LIST_HEIGHT = 420.dp
 
 /**
  * 播放页推荐页：类型标签点击搜索，自动展示首个类型的相似推荐，点结果切播。
@@ -89,12 +92,7 @@ internal fun VideoRecommendPage(
     // 当前结果确实是一次翻页/搜索产生的才显示页码条，避免首屏空列表也出现"第 1 页"。
     var pageMode by remember { mutableStateOf("") } // "" / "tag" / "search"
     var currentKeyword by remember { mutableStateOf("") }
-    // 结果列表固定高度、内部滚动：翻页靠列表下拉，而不是整页滚动后去点按钮。
-    // 一页只取一次站点请求，追加到列表末尾（pageBlocks 记录每页条数，用于判断还有没有下一页）。
-    var pageBlocks by remember { mutableStateOf<Map<Int, List<RssArticle>>>(emptyMap()) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var hasMorePages by remember { mutableStateOf(true) }
-    // 列表内部滚动状态：滑到接近底部就拉下一页。
+    // 结果列表固定高度、内部滑动，翻页只点按钮：一页显示 PAGE_SIZE 条，换页时直接替换。
     val listState = rememberLazyListState()
 
     // 演员目录单独计数，避免与推荐请求的 loading 相互干扰。
@@ -184,9 +182,7 @@ internal fun VideoRecommendPage(
             currentLabel = label
             pageIndex = 1
             pageMode = "tag"
-            pageBlocks = emptyMap()
-            hasMorePages = true
-            loadingMore = false
+
         }
         scope.launch {
             loading = true
@@ -212,20 +208,15 @@ internal fun VideoRecommendPage(
                         error = "第 $page 页没有结果"
                     }
                 }
-                // 列表下拉到底就追加下一页；第 1 页则替换掉上一轮标签/演员的结果。
-                pageBlocks = pageBlocks.toMutableMap().apply { put(page, result) }
-                articles = if (page == 1) result else articles + result
+                // 换页语义：只显示当前页，最多 PAGE_SIZE 条，旧页结果不堆在下面。
+                articles = result.take(PAGE_SIZE)
                 pageIndex = page
-                hasMorePages = result.isNotEmpty()
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
                 if (page == 1) articles = emptyList()
                 error = "加载失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
-                if (seq == requestSeq) {
-                    loading = false
-                    loadingMore = false
-                }
+                if (seq == requestSeq) loading = false
             }
         }
     }
@@ -289,9 +280,7 @@ internal fun VideoRecommendPage(
             currentKeyword = keyword
             pageIndex = 1
             pageMode = "search"
-            pageBlocks = emptyMap()
-            hasMorePages = true
-            loadingMore = false
+
         }
         scope.launch {
             loading = true
@@ -303,34 +292,30 @@ internal fun VideoRecommendPage(
                 if (result.isEmpty()) {
                     if (page == 1) error = "没有找到相关视频" else error = "第 $page 页没有结果"
                 }
-                pageBlocks = pageBlocks.toMutableMap().apply { put(page, result) }
-                articles = if (page == 1) result else articles + result
+                articles = result.take(PAGE_SIZE)
                 pageIndex = page
-                hasMorePages = result.isNotEmpty()
             } catch (e: Exception) {
                 if (seq != requestSeq) return@launch
                 if (page == 1) articles = emptyList()
                 error = "搜索失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
-                if (seq == requestSeq) {
-                    loading = false
-                    loadingMore = false
-                }
+                if (seq == requestSeq) loading = false
             }
         }
     }
 
-    /** 列表拉到底时追加下一页：沿用当前标签或关键词，没有更多就不再发请求。 */
-    fun loadMore() {
-        if (loading || loadingMore || !hasMorePages) return
+    /** 换页：沿用当前标签或关键词取目标页，结果整页替换并回到列表顶部。 */
+    fun jumpTo(target: Int) {
+        if (loading) return
+        val page = target.coerceAtLeast(1)
+        if (page == pageIndex) return
         val tag = currentTag
         if (tag != null) {
-            loadingMore = true
-            load(tag, currentLabel, pageIndex + 1)
+            load(tag, currentLabel, page)
         } else if (currentKeyword.isNotBlank()) {
-            loadingMore = true
-            search(currentKeyword, pageIndex + 1)
-        }
+            search(currentKeyword, page)
+        } else return
+        scope.launch { listState.scrollToItem(0) }
     }
 
     LaunchedEffect(Unit) {
@@ -347,8 +332,7 @@ internal fun VideoRecommendPage(
             .background(colors.surface)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        // 页面外层不再整体滚动：标题栏固定，剩余高度全部交给列表内部滑动。
-        val listMaxHeight = (maxHeight - 84.dp).coerceAtLeast(LIST_MIN_HEIGHT)
+        // 页面外层不滚动：标题栏固定，列表用固定高度在内部滑动，翻页条钉在列表下方。
         Column(
             Modifier.fillMaxSize()
                 .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 12.dp)
@@ -369,7 +353,7 @@ internal fun VideoRecommendPage(
                 )
                 if (!loading && articles.isNotEmpty()) {
                     Text(
-                        "第 $pageIndex 页 · 已载入 ${articles.size} 条 · 点击切播",
+                        "第 $pageIndex 页 · ${articles.size} 条 · 点击切播",
                         color = colors.muted, fontSize = 11.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -386,11 +370,10 @@ internal fun VideoRecommendPage(
         StatusBanner(error, resolvingMeta && articles.isEmpty(), loading, colors)
 
         if (articles.isNotEmpty()) {
-            // 列表固定高度、内部滑动：页面本身不因条数变长，下拉到底自动续页。
+            // 列表固定高度：内容在列表内部滑动，页面本身不滚动。
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-                    .heightIn(min = LIST_MIN_HEIGHT, max = listMaxHeight),
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(LIST_HEIGHT),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 itemsIndexed(articles) { _, item ->
@@ -399,22 +382,26 @@ internal fun VideoRecommendPage(
                         onBack()
                     }
                 }
-                item {
-                    FooterStatus(
-                        loadingMore = loadingMore || loading,
-                        hasMore = hasMorePages,
-                        colors = colors,
-                        modifier = Modifier.padding(vertical = 14.dp)
-                    )
-                }
             }
-            // 接近底部就续页：一页 12 条时用户滑 2~3 屏即可拿到下一页。
-            LaunchedEffect(listState.canScrollForward, articles.size, pageIndex) {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                if (lastVisible >= articles.size - 2) loadMore()
-            }
-        } else if (!loading && !resolvingMeta && error == null) {
+                } else if (!loading && !resolvingMeta && error == null) {
             EmptyHint("没有可展示的推荐，试试上面的标签或演员。", colors)
+        }
+
+        // 翻页条固定在列表下面：一页 PAGE_SIZE 条，换页整页替换并回到列表顶部。
+        if (pageMode.isNotBlank() && articles.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PagerButton("上一页", pageIndex > 1, false, colors, pageIndex - 1, ::jumpTo)
+                Text(
+                    "第 $pageIndex 页",
+                    Modifier.padding(horizontal = 16.dp),
+                    color = colors.content, fontSize = 13.sp, fontWeight = FontWeight.Medium
+                )
+                PagerButton("下一页", articles.size >= PAGE_SIZE, false, colors, pageIndex + 1, ::jumpTo)
+            }
         }
 
         if (hasChipSection) {
@@ -763,27 +750,29 @@ private fun EmptyHint(text: String, colors: VideoContentColors) {
         color = colors.muted, fontSize = 13.sp)
 }
 
-/** 列表末尾状态：加载中 / 没有更多，替代原来列表下方的翻页按钮。 */
+/** 翻页按钮：不可用时置灰，点击后换页。 */
 @Composable
-private fun FooterStatus(
-    loadingMore: Boolean,
-    hasMore: Boolean,
+private fun PagerButton(
+    text: String,
+    enabled: Boolean,
+    active: Boolean,
     colors: VideoContentColors,
-    modifier: Modifier = Modifier,
+    target: Int,
+    onJump: (Int) -> Unit,
 ) {
-    Row(
-        modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (loadingMore) {
-            CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = colors.accent)
-            Text("正在加载下一页…", Modifier.padding(start = 8.dp), color = colors.muted, fontSize = 12.sp)
-        } else {
-            Text(
-                if (hasMore) "下拉到底自动加载下一页" else "没有更多了",
-                color = colors.muted, fontSize = 12.sp
-            )
-        }
-    }
+    Text(
+        text,
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (enabled) colors.cell else colors.cell.copy(alpha = 0.4f))
+            .clickable(enabled = enabled) { onJump(target) }
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        color = when {
+            active -> colors.onAccent
+            !enabled -> colors.muted.copy(alpha = 0.45f)
+            else -> colors.content
+        },
+        fontSize = 13.sp,
+        maxLines = 1
+    )
 }
