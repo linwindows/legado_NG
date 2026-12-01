@@ -52,6 +52,64 @@ object VideoMetaHelp {
     /** 是否配置了演员目录入口，用于在播放页显示推荐入口。 */
     fun hasActorCatalog(source: RssSource): Boolean = actorCatalogConfig(source) != null
 
+    /** 演员目录查询结果：目录命中为 [Actor] 列表，否则退化为作品文章。 */
+    data class ActorSearch(
+        val actors: List<Actor> = emptyList(),
+        val articles: List<RssArticle> = emptyList(),
+        val error: String? = null,
+    )
+
+    /**
+     * 按名字查演员。先搜目录（有服务端检索的源直接拿结果），再走源的通用搜索并
+     * 从详情页抽演员字段；两个路线都不命中时返回空，由调用方提示。
+     */
+    suspend fun searchActors(source: RssSource, keyword: String): ActorSearch =
+        withContext(Dispatchers.IO) {
+            val word = keyword.trim()
+            if (word.isEmpty()) return@withContext ActorSearch(error = "请输入演员名")
+            // 目录检索：多数站点的目录页支持关键词，这里把 {{key}} 一并替换
+            val config = actorCatalogConfig(source)
+            if (config != null && config.url.contains("{{key}}", ignoreCase = true)) {
+                val pageUrl = config.url
+                    .replace("{{${config.pageKey}}}", "1", ignoreCase = true)
+                    .replace("{{page}}", "1", ignoreCase = true)
+                    .replace("{{key}}", word, ignoreCase = true)
+                val url = resolveCatalogUrl(source, pageUrl, 1)
+                val request = AnalyzeUrl(
+                    url,
+                    page = 1,
+                    key = word,
+                    baseUrl = source.sourceUrl,
+                    source = source,
+                    ruleData = RuleData(),
+                    hasLoginHeader = false,
+                )
+                val response = runCatching { request.getStrResponseAwait() }.getOrNull()
+                val hits = response?.let {
+                    parseActors(it.body.orEmpty(), it.url ?: url, config)
+                }.orEmpty()
+                if (hits.isNotEmpty()) return@withContext ActorSearch(actors = hits)
+            }
+            // 通用搜索：从作品详情页抽取演员字段
+            val articles = runCatching { search(source, word) }.getOrNull().orEmpty()
+            if (articles.isEmpty()) return@withContext ActorSearch(error = "没有找到相关演员")
+            val found = mutableListOf<Actor>()
+            val seen = mutableSetOf<String>()
+            articles.take(MAX_SEARCH_ARTICLES).forEach { article ->
+                val detail = runCatching { detailTags(source, article.link) }.getOrNull() ?: return@forEach
+                detail.actors
+                    .filter { tag -> tag.name.contains(word, ignoreCase = true) || word.contains(tag.name, ignoreCase = true) }
+                    .filter { seen.add(it.name) }
+                    .forEach { tag ->
+                        found += Actor(tag, imageUrl = "", worksCount = "来自搜索结果")
+                    }
+            }
+            ActorSearch(actors = found, articles = articles)
+        }
+
+    /** 演员名检索失败时最多抽查多少个搜索结果的作品详情页。 */
+    private const val MAX_SEARCH_ARTICLES = 6
+
     /** 作品详情页解析出的类型/演员标签。 */
     data class DetailTags(val tags: List<Tag>, val actors: List<Tag>) {
         fun toMeta() = Meta(tags, actors)

@@ -63,6 +63,11 @@ internal fun VideoRecommendPage(
     var actorError by remember { mutableStateOf<String?>(null) }
     var actorPage by remember { mutableStateOf(0) }
     var actorQuery by remember { mutableStateOf("") }
+    // 演员名检索走远端（目录检索 / 源搜索），不再只过滤已加载的目录。
+    var actorHits by remember { mutableStateOf<List<VideoMetaHelp.Actor>>(emptyList()) }
+    var actorHitArticles by remember { mutableStateOf<List<RssArticle>>(emptyList()) }
+    var searchingActors by remember { mutableStateOf(false) }
+    var actorSearchInfo by remember { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("") } // 记录当前是推荐还是搜索，用于标题
     // 源里没有 videoMeta 时，用详情页解析出的类型/演员补全，避免推荐页只剩演员目录。
     var resolvedMeta by remember(meta) { mutableStateOf(meta) }
@@ -112,6 +117,36 @@ internal fun VideoRecommendPage(
                 actorError = "演员目录加载失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
                 if (seq == actorSeq) loadingActors = false
+            }
+        }
+    }
+
+    /** 按名字检索演员：先查目录，再走源搜索并从详情页抽演员字段，最后回落作品结果。 */
+    fun searchActors(keyword: String) {
+        val src = source ?: return
+        val word = keyword.trim()
+        if (word.isEmpty()) return
+        val seq = actorSeq + 1
+        actorSeq = seq
+        scope.launch {
+            searchingActors = true
+            actorError = null
+            actorSearchInfo = null
+            try {
+                val result = VideoMetaHelp.searchActors(src, word)
+                if (seq != actorSeq) return@launch
+                actorHits = result.actors
+                actorHitArticles = result.articles
+                actorSearchInfo = when {
+                    result.actors.isNotEmpty() -> "找到 ${result.actors.size} 位演员，点击看作品"
+                    result.articles.isNotEmpty() -> "没有匹配的演员，下面是作品搜索结果"
+                    else -> result.error ?: "没有找到相关演员"
+                }
+            } catch (e: Exception) {
+                if (seq != actorSeq) return@launch
+                actorError = "演员检索失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                if (seq == actorSeq) searchingActors = false
             }
         }
     }
@@ -252,9 +287,9 @@ internal fun VideoRecommendPage(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        val actorFiltered = remember(actors, actorQuery) {
-            if (actorQuery.isBlank()) actors
-            else actors.filter { it.tag.name.contains(actorQuery.trim(), ignoreCase = true) }
+        // 输入为空时展示目录已加载的演员；输入关键词则展示远端检索结果。
+        val actorFiltered = remember(actors, actorQuery, actorHits) {
+            if (actorQuery.isBlank()) actors else actorHits
         }
         val hasChipSection = resolvedMeta.tags.isNotEmpty() || resolvedMeta.actors.isNotEmpty() ||
             (source != null && VideoMetaHelp.hasActorCatalog(source))
@@ -359,13 +394,27 @@ internal fun VideoRecommendPage(
                         modifier = Modifier.padding(top = 14.dp))
                     OutlinedTextField(
                         value = actorQuery,
-                        onValueChange = { actorQuery = it },
+                        onValueChange = {
+                            actorQuery = it
+                            if (it.trim().length >= 2) searchActors(it)
+                        },
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
-                        placeholder = { Text("搜索已加载的演员姓名", fontSize = 13.sp) },
+                        placeholder = { Text("输入演员姓名，联网检索全部演员", fontSize = 13.sp) },
+                        trailingIcon = {
+                            if (searchingActors) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                            } else if (actorQuery.isNotBlank()) {
+                                Text("检索", color = colors.accent, fontSize = 13.sp,
+                                    modifier = Modifier.clickable { searchActors(actorQuery) }.padding(6.dp))
+                            }
+                        },
                         textStyle = androidx.compose.ui.text.TextStyle(color = colors.content, fontSize = 14.sp)
                     )
+                    actorSearchInfo?.let {
+                        Text(it, Modifier.padding(top = 6.dp), color = colors.muted, fontSize = 12.sp)
+                    }
                     if (actorFiltered.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
@@ -398,7 +447,7 @@ internal fun VideoRecommendPage(
                                     }
                                 }
                             }
-                            Text(
+                            if (actorQuery.isBlank()) Text(
                                 if (loadingActors) "加载中…" else "更多演员",
                                 modifier = Modifier.width(78.dp).height(100.dp)
                                     .clip(RoundedCornerShape(10.dp)).background(colors.cell)
@@ -413,9 +462,38 @@ internal fun VideoRecommendPage(
                         Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.CenterStart) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
                         }
-                    } else if (actorQuery.isNotBlank()) {
-                        Text("当前目录中没有匹配的演员，可横向滑动并加载更多后继续搜索。", color = colors.muted,
-                            fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                    } else if (actorQuery.isNotBlank() && !searchingActors) {
+                        if (actorHitArticles.isNotEmpty()) {
+                            // 演员字段没抽到时，至少让用户能点作品，避免"搜了等于没搜"。
+                            Text("没有匹配的演员，下面是关键词对应的作品", color = colors.muted,
+                                fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                            Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                actorHitArticles.take(8).forEach { item ->
+                                    Row(Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.cell)
+                                        .clickable { onOpen(item); onBack() }
+                                        .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        RssRemoteImage(
+                                            imageUrl = item.image,
+                                            sourceOrigin = source?.sourceUrl ?: item.origin,
+                                            placeholder = R.drawable.image_rss_article,
+                                            contentDescription = item.title,
+                                            modifier = Modifier.width(84.dp).height(56.dp)
+                                                .clip(RoundedCornerShape(7.dp)),
+                                            centerCrop = true,
+                                            headers = imageHeaders
+                                        )
+                                        Text(item.title, Modifier.weight(1f).padding(start = 10.dp),
+                                            color = colors.content, fontSize = 13.sp, lineHeight = 18.sp,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("没有找到匹配的演员，换个更短的关键词再试。", color = colors.muted,
+                                fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                        }
                     }
                 }
                 actorError?.let {
