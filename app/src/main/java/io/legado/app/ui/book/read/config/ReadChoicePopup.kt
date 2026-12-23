@@ -1,7 +1,5 @@
 package io.legado.app.ui.book.read.config
 
-import android.graphics.Rect
-import android.view.View
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -13,9 +11,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -41,9 +39,12 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.legado.app.ui.book.read.readFloatingGlassStyle
+import io.legado.app.ui.design.components.compose.NgFloatingActionMenuSurface
 import io.legado.app.ui.design.components.compose.NgGlassStyle
-import io.legado.app.ui.design.components.compose.NgGlassSurface
+import io.legado.app.ui.design.components.compose.NgIconMenuItem
 import io.legado.app.ui.design.components.compose.NgMaterialRole
+import io.legado.app.ui.design.components.compose.popupVisibleBoundsInWindow
+import io.legado.app.ui.design.components.compose.rememberNgIconMenuWidth
 import io.legado.app.ui.design.theme.NgTheme
 
 internal enum class ReadChoicePopupVariant { STANDARD, ADAPTIVE, COMPACT }
@@ -82,6 +83,12 @@ internal fun ReadChoicePopup(
         )
     }
     if (expanded) {
+        val actionMenu = options.any { it.iconRes != 0 }
+        val width = if (actionMenu) {
+            rememberNgIconMenuWidth(options.map { it.label })
+        } else {
+            menuWidth
+        }
         Popup(
             popupPositionProvider = popupPositionProvider,
             onDismissRequest = onDismissRequest,
@@ -91,6 +98,7 @@ internal fun ReadChoicePopup(
                 BoxWithConstraints {
                     ReadChoicePopupContent(
                         options = options,
+                        actionMenu = actionMenu,
                         selectedValue = selectedValue,
                         contentColor = contentColor,
                         onDismissRequest = onDismissRequest,
@@ -98,13 +106,14 @@ internal fun ReadChoicePopup(
                         style = style,
                         role = role,
                         variant = variant,
-                        menuWidth = menuWidth,
+                        menuWidth = width,
                         scrollMaxHeight = (maxHeight - 16.dp).coerceAtLeast(0.dp),
                     )
                 }
             } else {
                 ReadChoicePopupContent(
                     options = options,
+                    actionMenu = actionMenu,
                     selectedValue = selectedValue,
                     contentColor = contentColor,
                     onDismissRequest = onDismissRequest,
@@ -112,7 +121,7 @@ internal fun ReadChoicePopup(
                     style = style,
                     role = role,
                     variant = variant,
-                    menuWidth = menuWidth,
+                    menuWidth = width,
                 )
             }
         }
@@ -122,6 +131,7 @@ internal fun ReadChoicePopup(
 @Composable
 private fun ReadChoicePopupContent(
     options: List<ReadMoreConfigOption>,
+    actionMenu: Boolean,
     selectedValue: String?,
     contentColor: Color,
     onDismissRequest: () -> Unit,
@@ -151,7 +161,16 @@ private fun ReadChoicePopupContent(
                 onDismissRequest()
                 onSelected(option.value)
             }
-            if (variant == ReadChoicePopupVariant.COMPACT) {
+            if (option.iconRes != 0) {
+                NgIconMenuItem(
+                    text = option.label,
+                    iconRes = option.iconRes,
+                    onClick = onClick,
+                    color = contentColor,
+                    minHeight = 42.dp,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                )
+            } else if (variant == ReadChoicePopupVariant.COMPACT) {
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).then(selectedModifier)
                         .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -168,9 +187,10 @@ private fun ReadChoicePopupContent(
             }
         }
     }
-    NgGlassSurface(
+    NgFloatingActionMenuSurface(
         modifier = Modifier.width(menuWidth),
-        shape = RoundedCornerShape(12.dp),
+        cornerRadius = 12.dp,
+        actionMenu = actionMenu,
         style = style,
         role = role,
     ) {
@@ -221,34 +241,4 @@ internal class EndAnchoredPopupPositionProvider(
         }
         return IntOffset(x, if (constrainToWindow) y.coerceIn(minY, maxY) else y)
     }
-}
-
-/** Popup anchors are window-local, whereas the visible frame is reported in screen coordinates. */
-internal fun popupVisibleFrameInWindow(
-    screenFrame: IntRect,
-    locationOnScreen: IntOffset,
-    locationInWindow: IntOffset,
-): IntRect {
-    val originX = locationOnScreen.x - locationInWindow.x
-    val originY = locationOnScreen.y - locationInWindow.y
-    return IntRect(
-        screenFrame.left - originX, screenFrame.top - originY,
-        screenFrame.right - originX, screenFrame.bottom - originY,
-    )
-}
-
-internal fun popupVisibleBoundsInWindow(view: View): IntRect? {
-    if (!view.isAttachedToWindow) return null
-    val frame = Rect()
-    view.getWindowVisibleDisplayFrame(frame)
-    if (frame.width() <= 0 || frame.height() <= 0) return null
-    val onScreen = IntArray(2)
-    val inWindow = IntArray(2)
-    view.getLocationOnScreen(onScreen)
-    view.getLocationInWindow(inWindow)
-    return popupVisibleFrameInWindow(
-        screenFrame = IntRect(frame.left, frame.top, frame.right, frame.bottom),
-        locationOnScreen = IntOffset(onScreen[0], onScreen[1]),
-        locationInWindow = IntOffset(inWindow[0], inWindow[1]),
-    )
 }

@@ -51,8 +51,11 @@ import io.legado.app.base.BaseComposeDialogFragment
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.NetworkLog
 import io.legado.app.lib.theme.accentColor
+import io.legado.app.ui.design.components.NgButtonVariant
+import io.legado.app.ui.design.components.compose.NG_ACTION_DIALOG_MARGIN_DP
 import io.legado.app.ui.design.components.compose.NgLazyListFastScroller
 import io.legado.app.ui.design.components.compose.NgLazyListFastScrollerVariant
+import io.legado.app.ui.design.components.compose.NgPanelAction
 import io.legado.app.ui.design.theme.NgAppTheme
 import io.legado.app.ui.widget.dialog.CodeDialog
 import io.legado.app.ui.widget.dialog.applyNgDialogWindow
@@ -75,7 +78,7 @@ class NetworkLogDialog : BaseComposeDialogFragment(), CodeDialog.ExportCallback 
 
     override fun onStart() {
         super.onStart()
-        applyNgDialogWindow(height = ngDialogMaxHeight(0.86f))
+        applyNgDialogWindow(marginDp = NG_ACTION_DIALOG_MARGIN_DP, height = ngDialogMaxHeight(0.86f))
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
@@ -85,7 +88,7 @@ class NetworkLogDialog : BaseComposeDialogFragment(), CodeDialog.ExportCallback 
                 width = ViewGroup.LayoutParams.MATCH_PARENT
                 height = ViewGroup.LayoutParams.MATCH_PARENT
             }
-            setBackgroundResource(R.drawable.ng_bg_dialog)
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
             clipToOutline = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -117,9 +120,10 @@ class NetworkLogDialog : BaseComposeDialogFragment(), CodeDialog.ExportCallback 
             loading = true
             try {
                 val requestId = "network_log_${item.id}_${item.time}"
-                exportEntries[requestId] = item
+                val current = NetworkLog.find(item.id) ?: item
+                exportEntries[requestId] = current
                 val detail = withContext(Dispatchers.Default) {
-                    item.formatDetail(preview = true)
+                    current.formatDetail(preview = true)
                 }
                 if (isAdded) {
                     showDialogFragment(
@@ -165,15 +169,26 @@ class NetworkLogDialog : BaseComposeDialogFragment(), CodeDialog.ExportCallback 
                     if (error != null) {
                         append("\nERROR: ").append(error.lineSequence().firstOrNull())
                     }
+                    generation?.let { result ->
+                        tookMs?.let { append('\n').append(getString(R.string.ai_log_headers_time, it)) }
+                        append('\n').append(getString(
+                            R.string.ai_log_total_time, getString(result.state.labelRes()), result.elapsedMs,
+                        ))
+                        result.finishReason?.let { append(" · ").append(it) }
+                    }
                     append("\n").append(source)
                 }
             )
             appendSection("Request headers", requestHeaders)
             appendSection("Request body · ${requestBody.bodyType()}", requestBody.formatBody(preview))
             appendSection("Response headers", responseHeaders)
+            val eventStream = responseHeaders?.lineSequence()?.any { header ->
+                header.substringBefore(':').equals("Content-Type", ignoreCase = true) &&
+                    header.substringAfter(':').trim().startsWith("text/event-stream", ignoreCase = true)
+            } == true
             appendSection(
-                "Response body · ${responseBody.bodyType()}",
-                responseBody.formatBody(preview),
+                "Response body · ${if (eventStream) "SSE" else responseBody.bodyType()}",
+                responseBody.formatBody(preview, showEnd = eventStream),
             )
             appendSection("Error", error)
         }
@@ -196,10 +211,14 @@ class NetworkLogDialog : BaseComposeDialogFragment(), CodeDialog.ExportCallback 
         }
     }
 
-    private fun String?.formatBody(preview: Boolean): String? {
+    private fun String?.formatBody(preview: Boolean, showEnd: Boolean = false): String? {
         val value = this?.trim() ?: return null
         if (value.isBlank()) return null
         if (preview && value.length > BODY_PREVIEW_MAX_LENGTH) {
+            if (showEnd) {
+                val half = BODY_PREVIEW_MAX_LENGTH / 2
+                return value.take(half) + "\n\n…\n\n" + value.takeLast(half)
+            }
             return value.take(BODY_PREVIEW_MAX_LENGTH) + getString(
                 R.string.large_text_preview_suffix,
                 BODY_PREVIEW_MAX_LENGTH,
@@ -271,13 +290,9 @@ private fun NetworkLogDialogContent(
     val accentColor = Color(LocalContext.current.accentColor)
     LegacyLogDialogLayout(
         title = stringResource(R.string.network_request_log),
-        actions = {
-            LegacyLogToolbarAction(
-                text = stringResource(R.string.clear),
-                color = accentColor,
-                onClick = onClear,
-            )
-        },
+        actions = listOf(
+            NgPanelAction(stringResource(R.string.clear), onClear, variant = NgButtonVariant.DANGER),
+        ),
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -344,7 +359,7 @@ private fun NetworkLogItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
-            .background(colorResource(R.color.ng_surface_card), shape)
+            .background(colorResource(R.color.ng_content_card_surface), shape)
             .border(
                 0.8.dp,
                 colorResource(R.color.ng_card_stroke),
@@ -401,7 +416,7 @@ private fun NetworkLogItem(
                 maxLines = 1,
             )
             NetworkStatus(item)
-            item.tookMs?.let { took ->
+            (item.generation?.elapsedMs ?: item.tookMs)?.let { took ->
                 Text(
                     text = "${took}ms",
                     modifier = Modifier.padding(start = 8.dp),
@@ -465,8 +480,9 @@ private fun NetworkLogItem(
 @Composable
 private fun NetworkStatus(item: NetworkLog.Entry) {
     val statusCode = item.statusCode
-    val error = item.error != null
-    if (statusCode == null && !error) return
+    val state = item.generation?.state
+    val error = item.error != null || (state != null && state != NetworkLog.GenerationState.COMPLETED)
+    if (statusCode == null && !error && state == null) return
     val color = if (!error && statusCode != null && statusCode in 200..399) {
         Color(0xFF34A853)
     } else {
@@ -482,7 +498,11 @@ private fun NetworkStatus(item: NetworkLog.Entry) {
                 .background(color, CircleShape),
         )
         Text(
-            text = statusCode?.toString() ?: "ERR",
+            text = when {
+                state == null -> statusCode?.toString() ?: "ERR"
+                statusCode == null -> stringResource(state.labelRes())
+                else -> "$statusCode · " + stringResource(state.labelRes())
+            },
             modifier = Modifier.padding(start = 4.dp),
             style = legacyLogTextStyle(
                 color = color,
@@ -491,6 +511,15 @@ private fun NetworkStatus(item: NetworkLog.Entry) {
             maxLines = 1,
         )
     }
+}
+
+private fun NetworkLog.GenerationState.labelRes(): Int = when (this) {
+    NetworkLog.GenerationState.COMPLETED -> R.string.ai_log_completed
+    NetworkLog.GenerationState.TRUNCATED -> R.string.ai_log_truncated
+    NetworkLog.GenerationState.INTERRUPTED -> R.string.ai_log_interrupted
+    NetworkLog.GenerationState.REFUSED -> R.string.ai_log_refused
+    NetworkLog.GenerationState.CANCELLED -> R.string.ai_log_cancelled
+    NetworkLog.GenerationState.FAILED -> R.string.ai_log_failed
 }
 
 private fun networkTypeColor(type: String): Color = when (type) {

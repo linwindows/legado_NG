@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import androidx.activity.viewModels
@@ -31,6 +32,7 @@ import io.legado.app.ui.book.read.config.PageKeyDialog
 import io.legado.app.ui.book.read.config.ReadCharsetDialogContent
 import io.legado.app.ui.book.read.config.ReadOfflineCacheDialogContent
 import io.legado.app.ui.book.read.config.showReadComposeDialog
+import io.legado.app.ui.design.theme.NgWindowVisualSystemOwner
 import io.legado.app.utils.SelectDirectoryContract
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.FileDoc
@@ -48,10 +50,16 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
  * 阅读界面
  */
 abstract class BaseReadBookActivity :
-    VMBaseActivity<ActivityBookReadBinding, ReadBookViewModel>(imageBg = false) {
+    VMBaseActivity<ActivityBookReadBinding, ReadBookViewModel>(imageBg = false),
+    NgWindowVisualSystemOwner {
 
     override val binding by viewBinding(ActivityBookReadBinding::inflate)
     override val viewModel by viewModels<ReadBookViewModel>()
+    override val windowVisualSystem
+        get() = ReadFloatingAppearanceState.visualSystem
+    override val windowLiquidGlassBackdropSource: View?
+        get() = binding.readView.liquidGlassBackdropSource.takeIf { it.isAttachedToWindow }
+
     protected val menuLayoutIsVisible
         get() = bottomDialog > 0 || binding.readMenu.isVisible || binding.searchMenu.bottomMenuVisible
     private var catalogStatusBarHidden = false
@@ -242,7 +250,7 @@ abstract class BaseReadBookActivity :
         ReadBook.book?.let { book ->
             var startText by mutableStateOf((book.durChapterIndex + 1).toString())
             var endText by mutableStateOf(book.totalChapterNum.toString())
-            showReadComposeDialog(this, marginDp = 28) { dismiss ->
+            showReadComposeDialog(this) { dismiss ->
                 ReadOfflineCacheDialogContent(
                     title = getString(R.string.offline_cache),
                     startLabel = getString(R.string.start_chapter),
@@ -258,7 +266,7 @@ abstract class BaseReadBookActivity :
                         val start = startText.toIntOrNull() ?: 0
                         val end = endText.toIntOrNull() ?: book.totalChapterNum
                         dismiss()
-                        CacheBook.start(this@BaseReadBookActivity, book, start - 1, end - 1)
+                        CacheBook.startManual(this@BaseReadBookActivity, book, start - 1, end - 1)
                     },
                 )
             }
@@ -267,7 +275,7 @@ abstract class BaseReadBookActivity :
 
     fun showCharsetConfig() {
         var charset by mutableStateOf(ReadBook.book?.charset.orEmpty())
-        showReadComposeDialog(this, marginDp = 28) { dismiss ->
+        showReadComposeDialog(this) { dismiss ->
             ReadCharsetDialogContent(
                 title = getString(R.string.set_charset),
                 value = charset,

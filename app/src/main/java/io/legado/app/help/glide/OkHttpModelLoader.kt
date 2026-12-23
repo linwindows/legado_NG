@@ -4,6 +4,7 @@ import com.bumptech.glide.load.Option
 import com.bumptech.glide.load.Options
 import com.bumptech.glide.load.model.GlideUrl
 import com.bumptech.glide.load.model.ModelLoader
+import io.legado.app.data.entities.Book
 import java.io.InputStream
 import java.util.Collections
 
@@ -14,7 +15,7 @@ object OkHttpModelLoader : ModelLoader<GlideUrl?, InputStream?> {
     val headersOption: Option<Map<String, String>> =
         Option.memory("sourceHeaders", Collections.emptyMap())
     val mangaOption = Option.memory<Boolean>("manga",false)
-    internal val mangaImageCacheOption = Option.memory<String>("mangaImageCachePath")
+    internal val mangaBookOption = Option.memory<Book>("mangaBook")
 
     override fun buildLoadData(
         model: GlideUrl,

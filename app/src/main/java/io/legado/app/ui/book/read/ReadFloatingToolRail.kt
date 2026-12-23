@@ -57,10 +57,14 @@ import androidx.compose.ui.window.PopupProperties
 import io.legado.app.R
 import io.legado.app.help.config.ReadThemeMode
 import io.legado.app.help.config.ReadFloatingTool
-import io.legado.app.ui.book.read.config.popupVisibleBoundsInWindow
+import io.legado.app.ui.design.components.compose.NgFloatingActionMenuSurface
 import io.legado.app.ui.design.components.compose.NgGlassSurface
+import io.legado.app.ui.design.components.compose.NgMaterialRole
 import io.legado.app.ui.design.components.compose.NgSlider
 import io.legado.app.ui.design.components.compose.NgSliderVariant
+import io.legado.app.ui.design.components.compose.ngActionMenuPainter
+import io.legado.app.ui.design.components.compose.popupVisibleBoundsInWindow
+import io.legado.app.ui.design.components.compose.rememberNgIconMenuWidth
 import io.legado.app.ui.design.theme.NgTheme
 import kotlin.math.roundToInt
 
@@ -108,6 +112,7 @@ internal fun ReadFloatingToolRail(
     onReplace: () -> Unit,
     onThemeModeSelected: (ReadThemeMode) -> Unit,
     onAiPurify: () -> Unit,
+    onAiCharacterCards: () -> Unit,
     onAiSettings: () -> Unit,
     onReadAloud: () -> Unit,
     onAutoPage: () -> Unit,
@@ -142,6 +147,7 @@ internal fun ReadFloatingToolRail(
                 )
                 ReadFloatingToolExpansion.AI -> AiPanel(
                     onAiPurify = onAiPurify,
+                    onAiCharacterCards = onAiCharacterCards,
                     onAiSettings = onAiSettings,
                 )
                 ReadFloatingToolExpansion.PAGE_ANIM -> ChoicePanel(
@@ -184,6 +190,8 @@ private fun ToolRail(
         modifier = Modifier.width(44.dp),
         shape = RoundedCornerShape(12.dp),
         style = readFloatingGlassStyle(),
+        role = NgMaterialRole.NAVIGATION,
+        liquidCornerRadius = 12.dp,
         contentPadding = PaddingValues(vertical = FloatingToolRailVerticalPadding)
     ) {
       Column(Modifier.heightIn(max = LocalConfiguration.current.screenHeightDp.dp * FloatingToolMaxScreenFraction)
@@ -628,23 +636,48 @@ private fun BrightnessPanel(
 @Composable
 private fun AiPanel(
     onAiPurify: () -> Unit,
+    onAiCharacterCards: () -> Unit,
     onAiSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NgGlassSurface(
-        modifier = modifier.width(144.dp),
-        shape = RoundedCornerShape(12.dp),
+    val purify = stringResource(R.string.ai_purify_chapter)
+    val characterCards = stringResource(R.string.ai_character_card_generate_action)
+    val settings = stringResource(R.string.read_ai_feature_settings)
+    val labelStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+    )
+    val width = rememberNgIconMenuWidth(
+        labels = listOf(purify, characterCards, settings),
+        textStyle = labelStyle,
+        minWidth = 140.dp,
+    )
+    NgFloatingActionMenuSurface(
+        modifier = modifier.width(width),
+        cornerRadius = 12.dp,
         style = readFloatingGlassStyle(),
         contentPadding = PaddingValues(vertical = 4.dp)
     ) {
         AiActionRow(
-            iconRes = R.drawable.ic_ai_purify,
-            labelRes = R.string.ai_purify_chapter,
+            iconRes = R.drawable.ic_menu_tabler_sparkles,
+            label = purify,
+            width = width,
             onClick = onAiPurify
         )
         AiActionRow(
-            iconRes = R.drawable.ic_settings,
-            labelRes = R.string.ai_purify_settings,
+            iconRes = R.drawable.ic_menu_tabler_user_square,
+            label = characterCards,
+            width = width,
+            onClick = onAiCharacterCards
+        )
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            color = Color(NgTheme.colors.onSurfaceVariant).copy(alpha = 0.16f),
+        )
+        AiActionRow(
+            iconRes = R.drawable.ic_menu_tabler_settings,
+            label = settings,
+            width = width,
             onClick = onAiSettings
         )
     }
@@ -653,30 +686,31 @@ private fun AiPanel(
 @Composable
 private fun AiActionRow(
     @DrawableRes iconRes: Int,
-    @StringRes labelRes: Int,
+    label: String,
+    width: Dp,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
-            .width(144.dp)
+            .width(width)
             .height(44.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            painter = painterResource(iconRes),
+            painter = ngActionMenuPainter(iconRes),
             contentDescription = null,
             modifier = Modifier.size(20.dp),
             tint = Color(NgTheme.colors.primary)
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
-            text = stringResource(labelRes),
+            text = label,
             color = Color(NgTheme.colors.onSurface),
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Normal
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

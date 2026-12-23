@@ -1,6 +1,8 @@
 package io.legado.app.ui.design.components.compose
 
 import android.content.Context
+import android.os.Build
+import android.view.View
 import androidx.annotation.ColorInt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,21 +31,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.config.NgDrawerAppearanceConfig
 import io.legado.app.help.config.NgThemeDrawerProfile
 import io.legado.app.help.config.NgDrawerProfileStore
+import io.legado.app.help.config.NgVisualSystem
 import io.legado.app.ui.design.theme.NgAppTheme
+import io.legado.app.ui.design.theme.NgColorMath
 import io.legado.app.ui.design.theme.NgDrawerPalette
 import io.legado.app.ui.design.theme.NgTheme
 import io.legado.app.ui.design.theme.NgThemeResolver
 import io.legado.app.ui.design.theme.NgThemeSnapshot
+import io.legado.app.ui.design.theme.findActivity
+import io.legado.app.ui.design.theme.findNgWindowVisualSystemOwner
+import io.legado.app.utils.isNightMode
 
 enum class NgDrawerDragHandleVariant {
     STANDARD,
@@ -71,8 +82,14 @@ internal val LocalNgDrawerInheritThemeProfile = staticCompositionLocalOf { true 
 fun rememberNgDrawerThemeProfile(): NgThemeDrawerProfile? {
     if (!LocalNgDrawerInheritThemeProfile.current) return null
     val context = LocalContext.current
+    if (context.findNgWindowVisualSystemOwner()?.windowVisualSystem == NgVisualSystem.LIQUID_GLASS &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !NgTheme.snapshot.isEInk
+    ) {
+        // A drawer background profile can cover the live page sampled by the window.
+        return null
+    }
     val state by remember(context) { NgDrawerProfileStore.observe(context) }.collectAsState()
-    return state.profile
+    return remember(state) { state.snapshot() }
 }
 
 /** Reusable by reader-owned drawer hosts without changing their geometry or floating tools. */
@@ -133,12 +150,52 @@ internal fun ngDrawerPrimaryTextColor(fallback: Color): Color =
     if (LocalNgDrawerHasThemeProfile.current) Color(NgTheme.colors.onSurface) else fallback
 
 @Composable
-internal fun ngDrawerSecondaryTextColor(fallback: Color): Color =
-    if (LocalNgDrawerHasThemeProfile.current) Color(NgTheme.colors.onSurfaceVariant) else fallback
+internal fun ngDrawerSecondaryTextColor(fallback: Color, onGlass: Boolean = false): Color {
+    if (!LocalNgDrawerHasThemeProfile.current) return fallback
+    val secondary = Color(NgTheme.colors.onSurfaceVariant)
+    // 空列表提示直接落在玻璃上，和透明搜索栏一样为实际合成留出余量。
+    return if (onGlass) readableDrawerText(secondary, Color.Transparent, 7.0) else secondary
+}
+
+@Composable
+internal fun ngDrawerSearchColorMode(): NgSearchBarColorMode =
+    if (LocalNgDrawerHasThemeProfile.current) NgSearchBarColorMode.PANEL else NgSearchBarColorMode.DEFAULT
 
 @Composable
 internal fun ngDrawerAccentColor(fallback: Color): Color =
     if (LocalNgDrawerHasThemeProfile.current) Color(NgTheme.colors.primary) else fallback
+
+/** 仅供选中文字使用，图标和选中指示条继续使用原主题色。 */
+@Composable
+internal fun ngDrawerSelectedTextColor(surface: Color): Color {
+    val theme = NgTheme.snapshot
+    val accent = Color(theme.colors.primary)
+    if (theme.isEInk || (!theme.isDark && !LocalNgDrawerHasThemeProfile.current)) return accent
+    return readableDrawerText(accent, surface, 4.5)
+}
+
+@Composable
+private fun readableDrawerText(preferred: Color, surface: Color, minContrast: Double): Color {
+    val panel = Color(NgTheme.colors.drawerContainer).copy(alpha = 1f)
+    return remember(preferred, surface, panel, minContrast) {
+        val background = surface.compositeOver(panel)
+        val ink = preferred.compositeOver(background).toArgb()
+        val base = background.toArgb()
+        // 半透明组头还会叠加玻璃高光，文字在原卡色和叠加后的底色上都要清楚。
+        val solid = if (surface.alpha > 0f && surface.alpha < 1f) surface.copy(alpha = 1f).toArgb() else base
+        fun contrast(color: Int): Double {
+            val ratio = NgColorMath.contrastRatio(color, base)
+            return if (base == solid) ratio else minOf(ratio, NgColorMath.contrastRatio(color, solid))
+        }
+        if (contrast(ink) >= minContrast) return@remember preferred
+        val target = NgColorMath.contentColorFor(base)
+        for (step in 1..10) {
+            val color = NgColorMath.blend(ink, target, step / 10f)
+            if (contrast(color) >= minContrast) return@remember Color(color)
+        }
+        if (contrast(Color.White.toArgb()) > contrast(Color.Black.toArgb())) Color.White else Color.Black
+    }
+}
 
 @Composable
 internal fun ngDrawerThemedContainerColor(fallback: Color): Color =
@@ -252,26 +309,48 @@ fun NgBottomDrawerSurface(
         hasBackgroundImage = imageReady.value,
     ) {
         val nestedScrollInteropConnection = rememberNestedScrollInteropConnection()
-        NgGlassSurface(
+        NgDrawerBackgroundSurface(
             modifier = modifier
                 .padding(horizontal = normalized.horizontalMarginDp.dp)
                 .nestedScroll(nestedScrollInteropConnection),
             shape = shape,
+            liquidCornerRadius = radius,
             style = customGlassStyle ?: NgDrawerDefaults.style(normalized),
-            surfaceDecoration = imageSource?.let { source ->
-                {
-                    NgDrawerBackdrop(
-                        imagePath = source.path,
-                        cacheKey = source.cacheKey,
-                        modifier = Modifier.matchParentSize(),
-                        onImageReadyChanged = { imageReady.value = it },
-                    )
-                }
-            },
+            profile = themeProfile,
+            imageSource = imageSource,
+            onImageReadyChanged = { imageReady.value = it },
             contentPadding = contentPadding,
             content = content,
         )
     }
+}
+
+/** 独立阅读配色和抽屉自选的图片、颜色优先。 */
+@Composable
+internal fun useStandardNightColors(): Boolean {
+    val theme = NgTheme.snapshot
+    return theme.isDark && !theme.isEInk && LocalConfiguration.current.isNightMode &&
+        !LocalNgDrawerHasThemeProfile.current && !LocalNgDrawerHasBackgroundImage.current &&
+        LocalNgDialogColorMode.current != NgDialogColorMode.INHERIT_HOST
+}
+
+/** 只有替换自适应卡片底色时才要求原表面为标准灰。 */
+@Composable
+private fun useNightContentCard(adaptive: Boolean): Boolean =
+    useStandardNightColors() &&
+        (!adaptive || Color(NgTheme.colors.surface) == colorResource(R.color.md_grey_850))
+
+@Composable
+internal fun ngThemedCardColor(original: Color): Color =
+    if (useNightContentCard(adaptive = true)) colorResource(R.color.ng_content_card_surface) else original
+
+/** 卡片与搜索框、菜单分开取色。 */
+@Composable
+internal fun ngContentCardColor(): Color {
+    val adaptive = LocalNgDrawerContentCardStyle.current == NgDrawerContentCardStyle.ADAPTIVE
+    if (!useNightContentCard(adaptive)) return ngDrawerContentCardColor()
+    val color = colorResource(R.color.ng_content_card_surface)
+    return color.copy(alpha = color.alpha * LocalNgDrawerContentCardAlpha.current.coerceIn(0f, 1f))
 }
 
 /** 固定白卡在自适应抽屉中读取局部卡色，其它页面继续使用原资源色。 */
@@ -348,26 +427,76 @@ fun NgSideDrawerSurface(
         hasThemeProfile = backgroundColor != null,
         hasBackgroundImage = imageReady.value,
     ) {
-        NgGlassSurface(
+        NgDrawerBackgroundSurface(
             modifier = modifier,
             shape = shape,
             style = customGlassStyle ?: NgDrawerDefaults.style(normalized),
+            profile = themeProfile,
+            imageSource = imageSource,
+            onImageReadyChanged = { imageReady.value = it },
             role = role,
-            surfaceDecoration = imageSource?.let { source ->
-                {
-                    NgDrawerBackdrop(
-                        imagePath = source.path,
-                        cacheKey = source.cacheKey,
-                        modifier = Modifier.matchParentSize(),
-                        onImageReadyChanged = { imageReady.value = it },
-                    )
-                }
-            },
             materialViewport = materialViewport,
             contentPadding = contentPadding,
             content = content,
         )
     }
+}
+
+@Composable
+private fun NgDrawerBackgroundSurface(
+    modifier: Modifier,
+    shape: Shape,
+    style: NgGlassStyle,
+    profile: NgThemeDrawerProfile?,
+    imageSource: NgDrawerImageSource?,
+    onImageReadyChanged: (Boolean) -> Unit,
+    contentPadding: PaddingValues,
+    role: NgMaterialRole = NgMaterialRole.SOFT_SURFACE,
+    materialViewport: NgGlassMaterialViewport? = null,
+    liquidCornerRadius: Dp = NgTheme.shapes.dialogDp.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val context = LocalContext.current
+    val windowOwner = context.findNgWindowVisualSystemOwner()
+    val liquid = windowOwner?.windowVisualSystem?.let { it == NgVisualSystem.LIQUID_GLASS }
+        ?: (profile?.source == NgThemeDrawerProfile.LIQUID_GLASS)
+    val dialogBackdrop = if (liquid && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !NgTheme.snapshot.isEInk) {
+        val drawerRoot = LocalView.current.rootView
+        val activityRoot = context.findActivity()?.window?.decorView
+        windowOwner?.windowLiquidGlassBackdropSource
+            ?: activityRoot?.takeIf { it !== drawerRoot }?.let { root ->
+                root.findNgDrawerBackdropSource()
+                    ?: root.findViewById<View>(R.id.ng_liquid_glass_backdrop_source)
+                        ?.takeIf { it.isAttachedToWindow }
+            }
+    } else null
+    NgVisualSurface(
+        modifier = modifier,
+        role = if (liquid) NgMaterialRole.OVERLAY else role,
+        cornerRadius = if (liquid) liquidCornerRadius else NgTheme.shapes.dialogDp.dp,
+        shape = shape,
+        style = style,
+        contentPadding = contentPadding,
+        liquidBackdrop = if (dialogBackdrop == null) currentNgLiquidGlassBackdrop() else null,
+        viewBackdropSource = dialogBackdrop,
+        surfaceDecoration = imageSource?.let { source ->
+            {
+                NgDrawerBackdrop(
+                    imagePath = source.path,
+                    cacheKey = source.cacheKey,
+                    modifier = Modifier.matchParentSize(),
+                    onImageReadyChanged = onImageReadyChanged,
+                )
+            }
+        },
+        materialViewport = materialViewport,
+        visualSystemOverride = when {
+            liquid -> NgVisualSystem.LIQUID_GLASS
+            profile != null -> NgVisualSystem.TRANSPARENT_GLASS
+            else -> null
+        },
+        content = content,
+    )
 }
 
 private fun NgDrawerAppearance.normalized(): NgDrawerAppearance = copy(

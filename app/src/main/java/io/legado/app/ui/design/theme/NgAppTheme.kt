@@ -3,6 +3,7 @@ package io.legado.app.ui.design.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.View
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ColorScheme
@@ -35,6 +36,8 @@ import io.legado.app.help.config.NgInterfaceFontStore
 import io.legado.app.help.config.NgVisualSystem
 import io.legado.app.help.config.NgVisualSystemStore
 import io.legado.app.help.config.resolveThemeNightMode
+import io.legado.app.ui.design.components.compose.LocalNgActionMenuHost
+import io.legado.app.ui.design.components.compose.rememberNgActionMenuHost
 import io.legado.app.utils.isNightMode
 
 private val LocalNgThemeSnapshot = staticCompositionLocalOf<NgThemeSnapshot> {
@@ -119,6 +122,7 @@ fun rememberNgThemeContext(): NgThemeContext {
 @Composable
 fun NgThemeContextProvider(context: NgThemeContext, content: @Composable () -> Unit) {
     CompositionLocalProvider(
+        LocalNgActionMenuHost provides rememberNgActionMenuHost(),
         LocalNgThemeSnapshot provides context.snapshot,
         LocalNgVisualSystem provides context.visualSystem,
     ) {
@@ -137,9 +141,11 @@ fun NgAppTheme(
     val resolvedSnapshot = snapshot ?: rememberNgThemeSnapshot(darkModeOverride)
     val view = LocalView.current
     val context = LocalContext.current
-    val visualSystemFlow = remember(context) { NgVisualSystemStore.observe(context) }
-    val observedVisualSystem by visualSystemFlow.collectAsState()
-    val visualSystem = observedVisualSystem ?: NgVisualSystemStore.current(context)
+    val visualSystem = context.findNgWindowVisualSystemOwner()?.windowVisualSystem ?: run {
+        val visualSystemFlow = remember(context) { NgVisualSystemStore.observe(context) }
+        val observedVisualSystem by visualSystemFlow.collectAsState()
+        observedVisualSystem ?: NgVisualSystemStore.current(context)
+    }
     val interfaceFontRevision by NgInterfaceFontStore.revision.collectAsState()
     val appTypeface = NgThemeRuntimeAssets.appTypeface(context)
     val typography = remember(appTypeface, interfaceFontRevision) {
@@ -160,6 +166,7 @@ fun NgAppTheme(
         }
     }
     CompositionLocalProvider(
+        LocalNgActionMenuHost provides rememberNgActionMenuHost(),
         LocalNgThemeSnapshot provides resolvedSnapshot,
         LocalNgVisualSystem provides visualSystem,
     ) {
@@ -265,7 +272,16 @@ private fun NgShapeTokens.toMaterialShapes(): Shapes {
     )
 }
 
-private fun Context.findActivity(): Activity? {
+/** Lets a window and its dialogs share a material preference and a live backdrop. */
+interface NgWindowVisualSystemOwner {
+    val windowVisualSystem: NgVisualSystem
+    val windowLiquidGlassBackdropSource: View?
+}
+
+internal fun Context.findNgWindowVisualSystemOwner(): NgWindowVisualSystemOwner? =
+    findActivity() as? NgWindowVisualSystemOwner
+
+internal fun Context.findActivity(): Activity? {
     return when (this) {
         is Activity -> this
         is ContextWrapper -> baseContext.findActivity()

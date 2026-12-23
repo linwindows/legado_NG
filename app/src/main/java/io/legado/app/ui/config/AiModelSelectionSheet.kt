@@ -4,7 +4,6 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -66,15 +65,17 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
+import io.legado.app.ui.design.components.compose.NgContentTypography
 import io.legado.app.ui.design.components.compose.NgSearchBar
 import io.legado.app.ui.design.components.compose.NgSearchBarVariant
+import io.legado.app.ui.design.components.compose.ngContentCardColor
 import io.legado.app.ui.design.components.compose.ngDrawerContentCardColor
 import io.legado.app.ui.design.components.compose.ngDrawerPrimaryTextColor
+import io.legado.app.ui.design.components.compose.ngDrawerSearchColorMode
 import io.legado.app.ui.design.components.compose.ngDrawerSecondaryTextColor
 import io.legado.app.ui.design.components.compose.ngDrawerThemedContainerColor
 import io.legado.app.ui.design.theme.NgTheme
@@ -86,13 +87,15 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+internal const val BUILTIN_DEFAULT_MODEL_TAB_ID = "builtin/default-model"
+
 @Immutable
 internal data class AiModelSelectionItemUiModel(
     val id: String,
     val name: String,
     val searchAliases: List<String> = emptyList(),
     @param:DrawableRes val iconRes: Int,
-    val capabilities: List<ModelCapabilityTag>,
+    val tags: AiModelTagsUiModel,
     val textTrial: Boolean = false,
     @param:StringRes val generationHintRes: Int? = null,
 )
@@ -105,6 +108,7 @@ internal data class AiModelSelectionProviderUiModel(
     val models: List<AiModelSelectionItemUiModel>,
     val needsFetch: Boolean = false,
     val noEnabledModels: Boolean = false,
+    val emptyText: String? = null,
 )
 
 @Immutable
@@ -156,6 +160,11 @@ internal fun AiModelSelectionSheetState.selectedTarget(): AiModelSelectionTarget
     return AiModelSelectionTarget(providerId = provider.id, modelId = selectedModelId)
 }
 
+internal fun AiModelSelectionSheetState.openingProviderId(target: AiModelSelectionTarget?): String? =
+    target?.providerId ?: selectedProviderId.takeIf {
+        it.isNotBlank() && providers.firstOrNull()?.id == BUILTIN_DEFAULT_MODEL_TAB_ID
+    }
+
 internal fun AiModelSelectionTarget.position(
     providers: List<AiModelSelectionProviderUiModel>,
 ): AiModelSelectionPosition? {
@@ -180,6 +189,8 @@ internal fun AiModelSelectionSheet(
     onRefresh: () -> Unit,
     onFetchProvider: (suspend (String) -> Unit)? = null,
     onClear: (() -> Unit)? = null,
+    onFollowDefaultForAll: (() -> Unit)? = null,
+    followDefaultForAllEnabled: Boolean = false,
     onSelect: (providerId: String, modelId: String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -220,11 +231,21 @@ internal fun AiModelSelectionSheet(
     }
 
     val normalizedQuery = query.trim()
-    val filteredProviders = remember(state.providers, normalizedQuery) {
-        state.providers.filterModels(normalizedQuery)
+    val selectedTarget = remember(state) { state.selectedTarget() }
+    // Capture the saved selection once the opening catalog is ready.
+    val openingTarget = if (isLoading) null else remember { selectedTarget }
+    val openingProviderId = if (isLoading) null else remember { state.openingProviderId(openingTarget) }
+    val orderedProviders = remember(state.providers, openingProviderId) {
+        state.providers.prioritizeDrawerGroup { it.id == openingProviderId }
     }
-    val pages = remember(state.providers) {
-        state.providers.map { provider ->
+    val filteredProviders = remember(orderedProviders, normalizedQuery) {
+        orderedProviders.filterModels(normalizedQuery)
+    }
+    val openingPosition = remember(openingTarget, filteredProviders) {
+        openingTarget?.position(filteredProviders)
+    }
+    val pages = remember(orderedProviders) {
+        orderedProviders.map { provider ->
             AiModelSelectionPage(
                 key = providerPageKey(provider.id),
                 label = provider.name,
@@ -236,12 +257,12 @@ internal fun AiModelSelectionSheet(
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val currentPages by rememberUpdatedState(pages)
     val currentOnProviderOpen by rememberUpdatedState<(String) -> Unit>({ openProvider(it) })
-    val selectedTarget = remember(state) { state.selectedTarget() }
     val selectedVisible = selectedTarget?.position(filteredProviders)
     val hasSavedSelection = state.selectedProviderId.isNotBlank() || state.selectedModelId.isNotBlank()
     val refreshInteractionSource = remember { MutableInteractionSource() }
     val locateInteractionSource = remember { MutableInteractionSource() }
     val searchInteractionSource = remember { MutableInteractionSource() }
+    var appliedQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(isLoading, pages) {
         if (!initialPageChosen && !isLoading && pages.isNotEmpty()) {
@@ -253,7 +274,9 @@ internal fun AiModelSelectionSheet(
         }
     }
     LaunchedEffect(normalizedQuery) {
-        if (!locatingSelection) listStates.values.toList().forEach { it.scrollToItem(0) }
+        if (normalizedQuery == appliedQuery) return@LaunchedEffect
+        appliedQuery = normalizedQuery
+        if (!locatingSelection) listStates.values.forEach { it.requestScrollToItem(0) }
     }
     LaunchedEffect(searchExpanded) {
         if (searchExpanded) {
@@ -298,10 +321,8 @@ internal fun AiModelSelectionSheet(
                 text = state.title,
                 modifier = Modifier.weight(1f).padding(start = 4.dp),
                 color = ngDrawerPrimaryTextColor(colorResource(R.color.ng_on_surface)),
-                fontSize = 17.sp,
-                lineHeight = 21.sp,
+                style = NgContentTypography.longListHeader,
                 letterSpacing = 0.sp,
-                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -391,6 +412,24 @@ internal fun AiModelSelectionSheet(
                     )
                 }
             }
+            if (onFollowDefaultForAll != null) {
+                Box(
+                    modifier = Modifier.size(40.dp).clickable(
+                        enabled = followDefaultForAllEnabled,
+                        role = Role.Button,
+                        onClick = onFollowDefaultForAll,
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val color = ngDrawerPrimaryTextColor(colorResource(R.color.ng_on_surface))
+                    Icon(
+                        painter = painterResource(R.drawable.ic_select_all),
+                        contentDescription = stringResource(R.string.ai_builtin_follow_all),
+                        modifier = Modifier.size(22.dp),
+                        tint = if (followDefaultForAllEnabled) color else color.copy(alpha = 0.38f),
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
 
@@ -407,6 +446,7 @@ internal fun AiModelSelectionSheet(
                     hint = stringResource(R.string.ai_search_model),
                     variant = NgSearchBarVariant.COMPACT_FILTER,
                     containerColor = ngDrawerContentCardColor(),
+                    colorMode = ngDrawerSearchColorMode(),
                     allowLiquidGlass = false,
                 )
             }
@@ -487,7 +527,11 @@ internal fun AiModelSelectionSheet(
                         },
                 ) { pageIndex ->
                     val page = pages[pageIndex]
-                    val listState = listStates.getOrPut(page.key) { LazyListState() }
+                    val listState = listStates.getOrPut(page.key) {
+                        LazyListState(
+                            firstVisibleItemIndex = openingPosition?.takeIf { it.pageKey == page.key }?.row ?: 0,
+                        )
+                    }
                     val provider = filteredProviders.firstOrNull { it.id == page.providerId }
                     val originalProvider = state.providers.firstOrNull { it.id == page.providerId }
                     val fetchStatus = fetchStatuses[page.providerId]
@@ -522,7 +566,7 @@ internal fun AiModelSelectionSheet(
                             ) {
                                 stringResource(R.string.ai_model_search_empty)
                             } else {
-                                state.emptyText ?: stringResource(R.string.ai_model_list_empty)
+                                originalProvider?.emptyText ?: state.emptyText ?: stringResource(R.string.ai_model_list_empty)
                             }
                             AiModelSelectionMessage(message, Modifier.fillMaxSize())
                         }
@@ -572,11 +616,20 @@ private fun AiModelSelectionTab(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AiModelLogo(
-                iconRes = page.iconRes,
-                modifier = Modifier.size(20.dp),
-                onDark = ngDrawerPrimaryTextColor(Color(NgTheme.colors.onSurface)),
-            )
+            if (page.providerId == BUILTIN_DEFAULT_MODEL_TAB_ID) {
+                Icon(
+                    painter = painterResource(page.iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = color,
+                )
+            } else {
+                AiModelLogo(
+                    iconRes = page.iconRes,
+                    modifier = Modifier.size(20.dp),
+                    onDark = ngDrawerPrimaryTextColor(Color(NgTheme.colors.onSurface)),
+                )
+            }
             Text(
                 text = page.label,
                 color = color,
@@ -653,7 +706,7 @@ private fun AiModelSelectionCard(
             .fillMaxWidth()
             .padding(bottom = 12.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(ngDrawerContentCardColor()),
+            .background(ngContentCardColor()),
     ) {
         Row(
             modifier = Modifier
@@ -684,10 +737,8 @@ private fun AiModelSelectionCard(
                 Text(
                     text = model.name,
                     color = ngDrawerPrimaryTextColor(colorResource(R.color.ng_on_surface)),
-                    fontSize = 16.sp,
-                    lineHeight = 19.sp,
+                    style = NgContentTypography.listName,
                     letterSpacing = 0.sp,
-                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -698,16 +749,14 @@ private fun AiModelSelectionCard(
                         color = ngDrawerSecondaryTextColor(colorResource(R.color.ng_on_surface_variant)),
                         fontSize = 12.sp,
                     )
-                } else if (model.capabilities.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.padding(top = 6.dp),
-                    ) {
-                        model.capabilities.forEach { capability ->
-                            AiSelectionCapabilityIcon(capability)
-                        }
-                    }
-                } else {
-                    Spacer(Modifier.height(6.dp))
+                }
+                val hasMetadata = model.tags.contextWindowLabel != null || model.tags.creditMultiplierLabel != null
+                if (!model.textTrial || hasMetadata) {
+                    AiModelTags(
+                        tags = model.tags,
+                        modifier = Modifier.padding(top = if (model.textTrial) 4.dp else 6.dp),
+                        showCapabilities = !model.textTrial,
+                    )
                 }
                 model.generationHintRes?.let { hint ->
                     Text(
@@ -734,28 +783,6 @@ internal fun BoxScope.AiSelectionCardIndicator(selected: Boolean) {
                 .width(6.dp)
                 .fillMaxHeight()
                 .background(Color(NgTheme.colors.primary)),
-        )
-    }
-}
-
-@Composable
-private fun AiSelectionCapabilityIcon(capability: ModelCapabilityTag) {
-    val tint = Color(capability.color)
-    Box(
-        modifier = Modifier
-            .padding(end = 4.dp)
-            .size(20.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(tint.copy(alpha = 24f / 255f))
-            .border(1.dp, tint, RoundedCornerShape(5.dp))
-            .padding(3.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(capability.iconRes),
-            contentDescription = stringResource(capability.labelRes),
-            modifier = Modifier.fillMaxSize(),
-            tint = tint,
         )
     }
 }

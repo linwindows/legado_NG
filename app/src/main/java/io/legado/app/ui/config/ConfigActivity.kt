@@ -37,6 +37,10 @@ interface ConfigBackHandler {
 
 class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() {
 
+    companion object {
+        internal const val EXTRA_AI_CONFIG_DIRECT_ENTRY = "aiConfigDirectEntry"
+    }
+
     override val binding by viewBinding(ActivityConfigBinding::inflate)
     override val viewModel by viewModels<ConfigViewModel>()
 
@@ -73,15 +77,21 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
             ConfigTag.RULE_CONFIG -> replaceFragment<RuleConfigMenuFragment>(configTag)
             ConfigTag.SERVICE_CONFIG -> replaceFragment<ServiceConfigFragment>(configTag)
             ConfigTag.AI_CONFIG -> {
-                when (intent.getStringExtra(AiConfigFragment.EXTRA_INITIAL_PAGE)) {
-                    AiConfigFragment.PAGE_SEARCH_SERVICES -> replaceFragment<AiSearchServiceFragment>(configTag)
-                    null -> replaceFragment<AiConfigMenuFragment>(configTag)
+                val page = intent.getStringExtra(AiConfigFragment.EXTRA_INITIAL_PAGE)
+                when {
+                    page == AiConfigFragment.PAGE_SEARCH_SERVICES -> replaceFragment<AiSearchServiceFragment>(configTag)
+                    page == null -> replaceFragment<AiConfigMenuFragment>(configTag)
+                    intent.getBooleanExtra(EXTRA_AI_CONFIG_DIRECT_ENTRY, false) -> {
+                        supportFragmentManager.beginTransaction()
+                            .replace(R.id.configFrameLayout, AiConfigFragment.newEntryPageInstance(page), configTag)
+                            .commit()
+                    }
                     else -> replaceFragment<AiConfigFragment>(configTag)
                 }
             }
-            ConfigTag.READ_ALOUD_CONFIG -> replaceFragment<ReadAloudConfigFragment>(configTag)
+            ConfigTag.READ_ALOUD_CONFIG,
+            ConfigTag.MULTI_READ_ALOUD_CONFIG -> replaceFragment<ReadAloudConfigFragment>(configTag)
             ConfigTag.TTS_ENGINE_CONFIG -> replaceFragment<TtsEngineConfigFragment>(configTag)
-            ConfigTag.DEFAULT_TTS_VOICE_CONFIG -> replaceFragment<DefaultTtsVoiceConfigFragment>(configTag)
             ConfigTag.THEME_MANAGER -> replaceFragment<ThemeManagerFragment>(configTag)
             ConfigTag.BACKUP_CONFIG -> replaceFragment<BackupConfigFragment>(configTag)
             ConfigTag.COVER_CONFIG -> replaceFragment<CoverConfigFragment>(configTag)
@@ -130,6 +140,12 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
         fragment: Fragment? = supportFragmentManager.findFragmentById(R.id.configFrameLayout),
     ) {
         if (fragment !== supportFragmentManager.findFragmentById(R.id.configFrameLayout)) return
+        if (fragment is AiConfigFragment) {
+            val mode = fragment.titleBarMode
+            binding.titleBar.isVisible = mode == AiConfigFragment.TitleBarMode.HOST_STANDARD
+            binding.floatingTitleBar.isVisible = mode == AiConfigFragment.TitleBarMode.HOST_FLOATING
+            return
+        }
         val floating = when (fragment) {
             is ThemeConfigFragment ->
                 intent.getStringExtra("configTag") == ConfigTag.APPEARANCE_CONFIG ||
@@ -143,9 +159,7 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
             is ServiceConfigFragment,
             is AiConfigMenuFragment,
             is ReadAloudConfigFragment,
-            is DefaultTtsVoiceConfigFragment,
             is ThemeColorConfigFragment -> true
-            is AiConfigFragment -> fragment.usesFloatingSettingsTitleBar()
             is TtsEngineConfigFragment -> fragment.usesFloatingSettingsTitleBar()
             else -> false
         }
@@ -175,7 +189,7 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
         val fragment = if (page == AiConfigFragment.PAGE_SEARCH_SERVICES) {
             AiSearchServiceFragment()
         } else {
-            AiConfigFragment.newMenuPageInstance(page)
+            AiConfigFragment.newEntryPageInstance(page)
         }
         supportFragmentManager.beginTransaction()
             .replace(

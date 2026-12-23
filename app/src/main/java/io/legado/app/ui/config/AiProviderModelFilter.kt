@@ -21,7 +21,7 @@ internal enum class AiProviderModelFilter(private val type: AiModelType? = null)
     ASR(AiModelType.ASR),
     TTS(AiModelType.TTS),
     OCR(AiModelType.OCR),
-    OTHER;
+    OTHER(AiModelType.OTHER);
 
     @get:StringRes
     val labelRes: Int
@@ -30,18 +30,19 @@ internal enum class AiProviderModelFilter(private val type: AiModelType? = null)
     @get:DrawableRes
     val iconRes: Int
         get() = when (this) {
-            ALL -> R.drawable.ic_select_all
-            CHAT -> R.drawable.ic_ai_chat_suggestion
-            IMAGE -> R.drawable.ic_ai_model_image
-            EMBEDDING -> R.drawable.ic_bubble_chart
-            VIDEO -> R.drawable.ic_ai_capability_video
-            ASR -> R.drawable.ic_ai_capability_asr
-            TTS -> R.drawable.ic_ai_capability_tts
-            OCR -> R.drawable.ic_scan
-            OTHER -> R.drawable.ic_ai_model_other
+            ALL -> R.drawable.ic_menu_tabler_select_all
+            CHAT -> R.drawable.ic_menu_tabler_message_circle
+            IMAGE -> R.drawable.ic_menu_tabler_photo
+            EMBEDDING -> R.drawable.ic_menu_tabler_vector_triangle
+            VIDEO -> R.drawable.ic_menu_tabler_video
+            ASR -> R.drawable.ic_menu_tabler_microphone
+            TTS -> R.drawable.ic_menu_tabler_volume
+            OCR -> R.drawable.ic_menu_tabler_scan
+            OTHER -> R.drawable.ic_menu_tabler_category
         }
 
-    fun matches(modelType: AiModelType?): Boolean = this == ALL || type == modelType
+    fun matches(modelType: AiModelType?): Boolean =
+        this == ALL || type == modelType || (this == OTHER && modelType == null)
 
     fun orAllFor(models: List<AiProviderModelItemUiModel>): AiProviderModelFilter =
         if (models.any { matches(it.type) }) this else ALL

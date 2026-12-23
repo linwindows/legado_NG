@@ -73,9 +73,10 @@ import io.legado.app.ui.design.components.NgFilterChipGroupVariant
 import io.legado.app.ui.design.components.NgStatusTagStyle
 import io.legado.app.ui.design.components.NgStatusTagVariant
 import io.legado.app.ui.design.components.compose.NgBottomDrawerSurface
+import io.legado.app.ui.design.components.compose.NgCheckbox
+import io.legado.app.ui.design.components.compose.NgCheckboxVariant
+import io.legado.app.ui.design.components.compose.NgContentTypography
 import io.legado.app.ui.design.components.compose.NgDrawerContentCardStyle
-import io.legado.app.ui.design.components.compose.NgFileSelectionCheckbox
-import io.legado.app.ui.design.components.compose.NgFileSelectionCheckboxVariant
 import io.legado.app.ui.design.components.compose.NgFilterChipGroup
 import io.legado.app.ui.design.components.compose.NgFilterChipItem
 import io.legado.app.ui.design.components.compose.NgFlatActionRail
@@ -94,6 +95,7 @@ import io.legado.app.ui.design.components.compose.NgLongDrawerHeader
 import io.legado.app.ui.design.components.compose.NgManagementDrawerPanel
 import io.legado.app.ui.design.components.compose.NgManagementDrawerPanelVariant
 import io.legado.app.ui.design.components.compose.NgStatusTag
+import io.legado.app.ui.design.components.compose.rememberNgDrawerThemeProfile
 import io.legado.app.ui.design.theme.NgAppTheme
 import io.legado.app.ui.design.theme.NgTheme
 import io.legado.app.ui.widget.dialog.CodeDialog
@@ -140,6 +142,7 @@ class ImportBookSourceDialog() : BottomSheetDialogFragment(), CodeDialog.Callbac
     private var customGroupName by mutableStateOf<String?>(null)
     private var addToExistingGroup by mutableStateOf(false)
     private var groupSuggestions by mutableStateOf<List<String>>(emptyList())
+    private val isEditorPreview get() = arguments?.getBoolean(ARG_EDITOR_PREVIEW) == true
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog =
         BottomSheetDialog(requireContext(), theme)
@@ -160,6 +163,7 @@ class ImportBookSourceDialog() : BottomSheetDialogFragment(), CodeDialog.Callbac
         (view as ComposeView).setContent {
             NgAppTheme(updateSystemBars = false) {
                 BookSourceImportDrawer(
+                    editorPreview = isEditorPreview,
                     sources = sources,
                     localSources = viewModel.checkSources,
                     selectedIndices = selectedIndices,
@@ -215,7 +219,7 @@ class ImportBookSourceDialog() : BottomSheetDialogFragment(), CodeDialog.Callbac
         when {
             source.isNullOrEmpty() -> dismissAllowingStateLoss()
             viewModel.successLiveData.value == null && viewModel.errorLiveData.value == null -> {
-                if (arguments?.getBoolean(ARG_EDITOR_PREVIEW) == true) {
+                if (isEditorPreview) {
                     viewModel.importEditorPreview(source)
                 } else {
                     viewModel.importSource(source)
@@ -412,6 +416,7 @@ private enum class BookSourceImportDrawerScreen {
 
 @Composable
 private fun BookSourceImportDrawer(
+    editorPreview: Boolean,
     sources: List<BookSourceImportItem>,
     localSources: List<BookSourcePart?>,
     selectedIndices: Set<Int>,
@@ -455,6 +460,7 @@ private fun BookSourceImportDrawer(
     NgBottomDrawerSurface(
         modifier = Modifier.fillMaxSize(),
         contentCardStyle = NgDrawerContentCardStyle.ADAPTIVE,
+        themeProfile = if (editorPreview) null else rememberNgDrawerThemeProfile(),
     ) {
         Column(
             modifier = Modifier
@@ -774,11 +780,11 @@ private fun BookSourceImportRow(
                 .padding(start = 8.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NgFileSelectionCheckbox(
+            NgCheckbox(
                 checked = selected && selectable,
                 onCheckedChange = { onToggle() },
                 enabled = selectable,
-                variant = NgFileSelectionCheckboxVariant.COMPACT,
+                variant = NgCheckboxVariant.COMPACT,
             )
             Row(
                 modifier = Modifier
@@ -791,9 +797,7 @@ private fun BookSourceImportRow(
                     text = source.bookSourceName,
                     modifier = Modifier.weight(1f, fill = false),
                     color = Color(NgTheme.colors.onSurface),
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = NgContentTypography.compactListName,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -801,6 +805,7 @@ private fun BookSourceImportRow(
                     NgStatusTag(
                         text = stringResource(R.string.book_source_import_state_invalid),
                         variant = NgStatusTagVariant.ERROR,
+                        highContrastTextAtNight = true,
                         style = NgStatusTagStyle.INLINE,
                     )
                 }
@@ -808,6 +813,7 @@ private fun BookSourceImportRow(
             NgStatusTag(
                 text = stringResource(state.labelRes),
                 variant = state.variant,
+                highContrastTextAtNight = state == BookSourceImportState.NEW,
                 style = NgStatusTagStyle.INLINE,
             )
             TextButton(
@@ -955,7 +961,7 @@ private fun ColumnScope.BookSourceImportSettingsContent(
 ) {
     NgLongDrawerHeader(
         title = stringResource(R.string.book_source_import_settings),
-        navigationIconRes = R.drawable.ic_arrow_back,
+        navigationIconRes = R.drawable.ic_chevron_left_search,
         navigationContentDescription = stringResource(R.string.back),
         onNavigationClick = onBack,
         centerTitle = true,
@@ -1095,7 +1101,7 @@ private fun ColumnScope.BookSourceImportGroupContent(
     }
     NgLongDrawerHeader(
         title = stringResource(R.string.diy_source_group),
-        navigationIconRes = R.drawable.ic_arrow_back,
+        navigationIconRes = R.drawable.ic_chevron_left_search,
         navigationContentDescription = stringResource(R.string.back),
         onNavigationClick = onBack,
         centerTitle = true,

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -37,27 +36,36 @@ import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
-import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.TTS
 import io.legado.app.help.ai.AiConfig
+import io.legado.app.help.ai.AiPurifyBookWatermarks
+import io.legado.app.help.ai.AiPurifyChapterPatch
+import io.legado.app.help.ai.AiPurifyChapterSlice
+import io.legado.app.help.ai.AiPurifyEdit
+import io.legado.app.help.ai.AiPurifyEdits
+import io.legado.app.help.ai.AiPurifyInput
+import io.legado.app.help.ai.AiPurifyStore
 import io.legado.app.help.ai.AiPurifyHelper
-import io.legado.app.help.ai.AiPurifyResult
-import io.legado.app.help.ai.AiPurifyRuleCandidate as AiPurifyGeneratedRule
-import io.legado.app.help.ai.AiPurifyRuleGenerateResult
+import io.legado.app.help.ai.generationFailureMessage
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.withChapterCachePublication
+import io.legado.app.help.book.ReaderSceneDraft
+import io.legado.app.help.book.ReaderSceneIllustrations
+import io.legado.app.help.book.ReaderScenePreferences
+import io.legado.app.help.book.SceneDraftAction
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.menuCapabilities
-import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isMobi
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.help.config.ReadCharacterMarkSettings
 import io.legado.app.help.resource.ResourceRepository
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.source.getSourceType
@@ -74,6 +82,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJsonObject
 import io.legado.app.model.localBook.EpubFile
+import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.MobiFile
 import io.legado.app.receiver.NetworkChangedListener
 import io.legado.app.receiver.TimeBatteryReceiver
@@ -81,23 +90,25 @@ import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.about.NetworkLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
-import io.legado.app.ui.book.character.BookCharacterEditDialog
+import io.legado.app.ui.book.character.BookCharacterActivity
+import io.legado.app.ui.book.character.BookCharacterDetailActivity
+import io.legado.app.ui.book.character.automaticCharacterSilhouetteStyle
+import io.legado.app.ui.book.character.putAutomaticCharacterSilhouetteStyle
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.changesource.ChangeChapterSourceDialog
-import io.legado.app.ui.book.info.BookAiAssistantLauncher
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.book.read.aloud.ReadAloudLauncher
 import io.legado.app.ui.book.read.aloud.ReadAloudMiniPlayer
 import io.legado.app.ui.book.read.config.AutoReadDialog
-import io.legado.app.ui.book.read.config.AiPurifyChapterConfirmDialogContent
-import io.legado.app.ui.book.read.config.AiPurifyChapterSummaryUi
-import io.legado.app.ui.book.read.config.AiPurifyPreviewDialogContent
-import io.legado.app.ui.book.read.config.AiPurifyPreviewUi
-import io.legado.app.ui.book.read.config.AiPurifyProgressDialogContent
-import io.legado.app.ui.book.read.config.AiPurifyRangeDialogContent
-import io.legado.app.ui.book.read.config.AiPurifyRuleDetailDialogContent
+import io.legado.app.ui.book.read.config.AiPurifyParagraphUi
+import io.legado.app.ui.book.read.config.AiPurifyRangeOptions
+import io.legado.app.ui.book.read.config.AiPurifyResultUi
+import io.legado.app.ui.book.read.config.AiPurifyRuleHit
 import io.legado.app.ui.book.read.config.AiPurifyRuleUi
+import io.legado.app.ui.book.read.config.aiPurifyTextDiff
 import io.legado.app.ui.book.read.config.MoreConfigDialog
+import io.legado.app.ui.book.read.config.ReadAiFeatureSettingsDialog
+import io.legado.app.ui.book.read.config.ReadCharacterSettingsDialog
 import io.legado.app.ui.book.read.config.ReadContentSettingsDialog
 import io.legado.app.ui.book.read.config.ReadStyleDialog
 import io.legado.app.ui.font.FontSelectDialog
@@ -105,7 +116,6 @@ import io.legado.app.ui.resource.ResourceFontDestination
 import io.legado.app.ui.resource.ResourceReaderFontRequest
 import io.legado.app.ui.resource.ResourceReaderStyleRequest
 import io.legado.app.ui.book.read.config.showReadConfirmDialog
-import io.legado.app.ui.book.read.config.showReadComposeDialog
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
@@ -117,7 +127,7 @@ import io.legado.app.ui.book.searchContent.ReadSearchDialog
 import io.legado.app.ui.book.searchContent.SearchResult
 import io.legado.app.model.SourceCallBack
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
-import io.legado.app.ui.book.toc.rule.TxtTocRuleDialog
+import io.legado.app.ui.book.toc.rule.TxtTocRuleResult
 import io.legado.app.ui.browser.WebViewActivity
 import io.legado.app.ui.config.AiConfigFragment
 import io.legado.app.ui.config.ConfigActivity
@@ -154,6 +164,7 @@ import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.sysScreenOffTime
 import io.legado.app.utils.throttle
 import io.legado.app.utils.toastOnUi
+import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.visible
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
@@ -164,6 +175,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -175,7 +188,6 @@ import androidx.lifecycle.Lifecycle
 import com.script.rhino.runScriptWithContext
 import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.paramPattern
 import io.legado.app.ui.login.SourceLoginJsExtensions
-import java.text.Normalizer
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -192,7 +204,6 @@ class ReadBookActivity : BaseReadBookActivity(),
     ChangeChapterSourceDialog.CallBack,
     ReadBook.CallBack,
     AutoReadDialog.CallBack,
-    TxtTocRuleDialog.CallBack,
     ReplaceRuleEditDialog.Callback,
     LayoutProgressListener {
 
@@ -228,9 +239,21 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
     private var menu: Menu? = null
+    // 首次初始化可能访问网络。只复用初始化任务，每次打开仍读取当前授权状态。
+    private val menuWebDav by lazy { lifecycleScope.async(IO) { AppWebDav } }
     private var backupJob: Job? = null
-    private var aiPurifyJob: Job? = null
+    private var aiPurifySession: ReaderAiPurifySession? = null
+    private var sceneIllustrationSession: ReaderManualIllustrationSession? = null
+    private var sceneNavigationJob: Job? = null
+    private val inlineIllustrations = ReaderInlineIllustration(
+        this, ::relayoutSceneDraft,
+        onStarted = { binding.readView.followNewSceneDraft(it) },
+        redraw = { binding.readView.refreshSceneDrafts() },
+    )
     private var textHighlightObserveJob: Job? = null
+    private var characterNamesObserveJob: Job? = null
+    private var characterStyleRefreshJob: Job? = null
+    private var observedCharacterBook: Pair<String, String>? = null
     private var observedTextHighlightBook: Pair<String, String>? = null
     private var activeTextHighlight: Bookmark? = null
     private val textHighlightWriteMutex = Mutex()
@@ -346,6 +369,18 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // 「原文」复用阅读页时直接使用播放器的实时位置，不重新加载书籍或等待下一段。
+        val followReadAloud = isReadAloudReturn(intent)
+        if (followReadAloud) setIntent(intent)
+        if (followReadAloud && isInitFinish && !bookChanged && binding.readView.isScrollReading &&
+            viewModel.readingRecordBookKey == ReadBook.book?.bookUrl
+        ) {
+            pageChanged = false
+            binding.readView.returnToReadAloud()
+            binding.readMenu.upBookView()
+            return
+        }
+        binding.readView.pageFactory.endScrollPreview()
         resourceFontOpenJob?.cancel()
         resourceFontReady = false
         resourceStyleReady = false
@@ -380,6 +415,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 }
             }
         }) {
+            if (isReadAloudReturn(intent) && binding.readView.isScrollReading && pageFactory.scrollPreview == null) {
+                binding.readView.refreshScrollReadAloud()
+            }
             if (request != null && ResourceReaderFontRequest.readFrom(this.intent) == request &&
                 ReadBook.book?.bookUrl == request.bookUrl
             ) {
@@ -437,9 +475,19 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ReadBook.setProgress(it)
                 ReadBook.webBookProgress = null
             }
+            // A preset imported outside the reader can become active while this view is paused.
+            if (isInitFinish && binding.readView.pendingConfiguredPageAnim != null) {
+                binding.readView.upBg()
+                binding.readView.upStyle()
+                ReadBook.loadContent(resetPageOffset = false)
+            }
         }
         upSystemUiVisibility()
         viewModel.resetReplaceRuleStateAfterResume()
+        if (isInitFinish && binding.readView.isScrollReading) {
+            if (BaseReadAloudService.isPlay()) binding.readView.refreshScrollReadAloud()
+            else binding.readView.clearScrollReadAloud(stopped = !BaseReadAloudService.isRun)
+        }
         registerReceiver(timeBatteryReceiver, timeBatteryReceiver.filter)
         binding.readView.upTime()
         screenOffTimerStart()
@@ -553,15 +601,16 @@ class ReadBookActivity : BaseReadBookActivity(),
                 NgActionPopupItem(
                     R.id.menu_chapter_change_source,
                     R.string.chapter_change_source,
-                    R.drawable.ic_bubble_chart
+                    R.drawable.ic_menu_tabler_file_symlink
                 ),
                 NgActionPopupItem(
                     R.id.menu_book_change_source,
                     R.string.book_change_source,
-                    R.drawable.ic_bubble_chart
+                    R.drawable.ic_menu_tabler_arrows_exchange
                 )
             ),
             themeSnapshot = binding.readMenu.currentThemeSnapshot(),
+            glassStyle = binding.readMenu.currentFloatingGlassStyle(),
         ) { item ->
             when (item.itemId) {
                 R.id.menu_chapter_change_source -> showChapterChangeSource()
@@ -577,20 +626,21 @@ class ReadBookActivity : BaseReadBookActivity(),
                 NgActionPopupItem(
                     R.id.menu_refresh_dur,
                     R.string.menu_refresh_dur,
-                    R.drawable.ic_refresh_black_24dp
+                    R.drawable.ic_menu_tabler_refresh
                 ),
                 NgActionPopupItem(
                     R.id.menu_refresh_after,
                     R.string.menu_refresh_after,
-                    R.drawable.ic_refresh_black_24dp
+                    R.drawable.ic_menu_tabler_refresh
                 ),
                 NgActionPopupItem(
                     R.id.menu_refresh_all,
                     R.string.menu_refresh_all,
-                    R.drawable.ic_refresh_black_24dp
+                    R.drawable.ic_menu_tabler_refresh
                 )
             ),
             themeSnapshot = binding.readMenu.currentThemeSnapshot(),
+            glassStyle = binding.readMenu.currentFloatingGlassStyle(),
         ) { item ->
             when (item.itemId) {
                 R.id.menu_refresh_dur -> refreshContentDur()
@@ -611,13 +661,22 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     private fun upMenu() {
         val menu = menu ?: return
-        val book = ReadBook.book ?: return
+        val book = ReadBook.book
+        if (book == null || !ReadBook.inBookshelf) {
+            menu.setProgressActionsVisible(false)
+        } else {
+            lifecycleScope.launch {
+                val webDav = menuWebDav.await()
+                if (menu !== this@ReadBookActivity.menu || ReadBook.book !== book) return@launch
+                menu.setProgressActionsVisible(ReadBook.inBookshelf && webDav.isOk)
+            }
+        }
+        if (book == null) return
         val onLine = !book.isLocal
         for (i in 0 until menu.size) {
             val item = menu[i]
             when (item.groupId) {
                 R.id.menu_group_local -> item.isVisible = !onLine
-                R.id.menu_group_text -> item.isVisible = book.isLocalTxt
                 else -> when (item.itemId) {
 //                    R.id.menu_enable_review -> {
 //                        item.isVisible = BuildConfig.DEBUG
@@ -628,13 +687,11 @@ class ReadBookActivity : BaseReadBookActivity(),
                 }
             }
         }
-        lifecycleScope.launch {
-            val show = ReadBook.inBookshelf && withContext(IO) {
-                AppWebDav.isOk
-            }
-            menu.findItem(R.id.menu_get_progress)?.isVisible = show
-            menu.findItem(R.id.menu_cover_progress)?.isVisible = show
-        }
+    }
+
+    private fun Menu.setProgressActionsVisible(visible: Boolean) {
+        findItem(R.id.menu_get_progress)?.isVisible = visible
+        findItem(R.id.menu_cover_progress)?.isVisible = visible
     }
 
     /**
@@ -676,9 +733,6 @@ class ReadBookActivity : BaseReadBookActivity(),
 
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
             R.id.menu_network_log -> showDialogFragment<NetworkLogDialog>()
-            R.id.menu_toc_regex -> showDialogFragment(
-                TxtTocRuleDialog(ReadBook.book?.tocUrl)
-            )
 
             R.id.menu_reverse_content -> ReadBook.book?.let {
                 viewModel.reverseContent(it)
@@ -1048,6 +1102,11 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun onMenuItemSelected(itemId: Int): Boolean {
         when (itemId) {
+            R.id.menu_scene_illustration -> {
+                onClickAiSceneIllustration()
+                return true
+            }
+
             R.id.menu_edit_content -> {
                 openSelectedContentEditor()
                 return true
@@ -1129,9 +1188,54 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun openCharacterCard(character: BookCharacter) {
+        onCharacterNameClick(character.id)
+    }
+
+    override fun onCharacterNameClick(characterId: Long) {
+        onCharacterNameClick(characterId, ReadBook.durChapterIndex, -1)
+    }
+
+    override fun onCharacterNameClick(characterId: Long, chapterIndex: Int, paragraphIndex: Int) {
         val book = ReadBook.book ?: return
-        val workKey = BookCharacterProfile.workKey(book.name, book.author)
-        showDialogFragment(BookCharacterEditDialog(workKey, character.id))
+        if (binding.readView.isTextSelected) binding.readView.cancelSelect()
+        BookCharacterDetailActivity.open(
+            this, BookCharacterProfile.workKey(book.name, book.author), characterId,
+            book.automaticCharacterSilhouetteStyle(),
+            chapterBookUrl = book.bookUrl, chapterIndex = chapterIndex, paragraphIndex = paragraphIndex,
+        )
+    }
+
+    internal fun openReadingCharacterList() {
+        val book = ReadBook.book ?: return
+        startActivity<BookCharacterActivity> {
+            putExtra(BookCharacterActivity.EXTRA_WORK_KEY, BookCharacterProfile.workKey(book.name, book.author))
+            putExtra(BookCharacterActivity.EXTRA_BOOK_NAME, book.name)
+            putExtra(BookCharacterActivity.EXTRA_BOOK_AUTHOR, book.author)
+            putExtra(BookCharacterActivity.EXTRA_BOOK_URL, book.bookUrl)
+            putAutomaticCharacterSilhouetteStyle(book.automaticCharacterSilhouetteStyle())
+        }
+    }
+
+    internal fun onCharacterMarkSettingsChanged(
+        previous: ReadCharacterMarkSettings,
+        settings: ReadCharacterMarkSettings,
+    ) {
+        binding.readView.setCharacterMarkSettings(settings)
+        if (previous.textStyle != settings.textStyle && !ReadBook.characterNameMarks.isEmpty) {
+            characterStyleRefreshJob?.cancel()
+            characterStyleRefreshJob = lifecycleScope.launch {
+                delay(150)
+                characterStyleRefreshJob = null
+                refreshReadingHighlightStyles()
+            }
+        }
+    }
+
+    internal fun flushCharacterStyleRefresh() {
+        val pending = characterStyleRefreshJob ?: return
+        characterStyleRefreshJob = null
+        pending.cancel()
+        if (!isFinishing && !isDestroyed) refreshReadingHighlightStyles()
     }
 
     private fun startCharacterCardFromSelection() {
@@ -1145,12 +1249,13 @@ class ReadBookActivity : BaseReadBookActivity(),
             toastOnUi("请只选择一个角色名字")
             return
         }
-        BookAiAssistantLauncher.openCharacterCardFromSelection(
-            context = this,
-            book = book,
-            selectedName = name,
-            chapterIndex = ReadBook.durChapterIndex,
-            chapterTitle = ReadBook.curTextChapter?.title ?: book.durChapterTitle,
+        val target = binding.readView.getContentEditTarget(activeTextHighlight)
+        showAiCharacterCardSelection(
+            book = book.copy(),
+            name = name,
+            chapterIndex = target?.chapterIndex ?: ReadBook.durChapterIndex,
+            chapterTitle = target?.chapterTitle ?: ReadBook.curTextChapter?.title ?: book.durChapterTitle,
+            onSaved = ::refreshReadingHighlightStyles,
         )
     }
 
@@ -1193,115 +1298,128 @@ class ReadBookActivity : BaseReadBookActivity(),
         activeTextHighlight = null
     }
 
-    private fun startAiPurifySelectedText(text: String = selectedText) {
-        val source = AiPurifyHelper.normalizeSelectedText(text)
-        if (source.isBlank()) {
-            toastOnUi("选中文本为空")
-            return
-        }
-        aiPurifyJob?.cancel()
-        val waitDialog = showAiPurifyProgressDialog(getString(R.string.ai_purify))
-        aiPurifyJob = lifecycleScope.launch {
-            try {
-                val startedAt = SystemClock.elapsedRealtime()
-                val result = withContext(IO) {
-                    AiPurifyHelper.purify(source)
-                }
-                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
-                waitDialog.dismissSafely()
-                if (shouldAutoApplyAiPurifyResult(result)) {
-                    applyAiPurifyResult(result)
-                } else {
-                    showAiPurifyConfirmDialog(result, elapsedMs)
-                }
-            } catch (e: Throwable) {
-                waitDialog.dismissSafely()
-                showAiPurifyErrorIfNeeded(R.string.ai_purify, e)
-            }
-        }
-    }
-
-    private fun showAiPurifyConfirmDialog(result: AiPurifyResult, elapsedMs: Long) {
-        showReadComposeDialog(this) { dismiss ->
-            AiPurifyPreviewDialogContent(
-                title = getString(R.string.ai_purify_confirm),
-                preview = AiPurifyPreviewUi(
-                    deletedCount = result.deletedCount.toString(),
-                    ruleCount = "1",
-                    elapsed = formatAiPurifyElapsed(elapsedMs),
-                    model = formatAiPurifyModel(result.model),
-                    original = result.original,
-                    cleaned = result.cleaned,
-                    deleted = formatAiPurifyInlineChangeSummary(result),
+    private fun startAiPurifySelectedText() {
+        val selections = binding.readView.aiPurifySelection(activeTextHighlight).map { (textChapter, slices) ->
+            AiPurifySelection(
+                AiPurifyChapterSample(
+                    textChapter.chapter.copy(),
+                    textChapter.sourceParagraphs.map(AiPurifyChapterPatch::paragraph),
                 ),
-                originalLabel = getString(R.string.original_text),
-                cleanedLabel = getString(R.string.ai_purify_cleaned_text),
-                deletedLabel = getString(R.string.ai_purify_deleted_content),
-                deletedCountLabel = getString(R.string.ai_purify_chapter_deleted_count),
-                ruleCountLabel = getString(R.string.ai_purify_chapter_rule_count),
-                elapsedLabel = getString(R.string.ai_purify_api_elapsed),
-                modelLabel = getString(R.string.ai_purify_model),
-                retryLabel = getString(R.string.ai_purify_retry),
-                cancelLabel = getString(R.string.cancel),
-                applyLabel = getString(R.string.ai_purify_apply),
-                onRetry = {
-                    dismiss()
-                    startAiPurifySelectedText(result.original)
-                },
-                onCancel = dismiss,
-                onApply = {
-                    dismiss()
-                    applyAiPurifyResult(result)
-                },
+                slices,
             )
         }
+        if (selections.isEmpty()) {
+            toastOnUi(R.string.ai_purify_selection_unavailable)
+            return
+        }
+        openAiPurifyDrawer(selections)
     }
 
-    private fun shouldAutoApplyAiPurifyResult(result: AiPurifyResult): Boolean {
-        if (!AiConfig.purifyAutoApply || result.original == result.cleaned) {
-            return false
+    private fun openAiPurifyDrawer(selections: List<AiPurifySelection>? = null) {
+        if (!canShowDialogSafely()) return
+        val book = ReadBook.book?.copy() ?: return
+        if (selections?.any { it.sample.chapter.bookUrl != book.bookUrl } == true) return
+        aiPurifySession?.let { session ->
+            if (session.bookUrl == book.bookUrl) return
+            session.cancel()
         }
-        return !AiConfig.purifyExceptionIntercept || result.canAutoApply
+        val options = if (selections == null) {
+            val total = ReadBook.chapterSize
+            if (total <= 0) {
+                toastOnUi(R.string.ai_purify_no_chapters)
+                return
+            }
+            val current = (ReadBook.durChapterIndex + 1).coerceIn(1, total)
+            AiPurifyRangeOptions(
+                currentChapter = current,
+                chapterTitle = ReadBook.curTextChapter?.takeIf { it.chapter.index == current - 1 }?.title,
+                total = total,
+                limit = AiConfig.purifyChapterSampleLimit,
+            )
+        } else null
+        val session = ReaderAiPurifySession(
+            activity = this,
+            bookUrl = book.bookUrl,
+            options = options,
+            selectedLength = selections.orEmpty().sumOf { selected -> selected.slices.sumOf { it.end - it.start } },
+            generate = { range, onChapterLoaded ->
+                if (selections != null) {
+                    generateAiPurifyParagraph(selections, book)
+                } else {
+                    generateAiPurifyChapters(book, checkNotNull(options).total, checkNotNull(range), onChapterLoaded)
+                }
+            },
+            onRecent = { showLastAiPurify(book.bookUrl) },
+            onApplyError = { showAiPurifyErrorIfNeeded(R.string.ai_purify, it) },
+            onFinished = { finished ->
+                if (aiPurifySession === finished) aiPurifySession = null
+            },
+        )
+        aiPurifySession = session
+        session.open()
     }
 
-    private fun shouldAutoApplyAiPurifyChapterCandidates(
-        sampleCount: Int,
-        candidates: List<AiPurifyRuleCandidate>
-    ): Boolean {
-        if (sampleCount != 1 || !AiConfig.purifyChapterAutoApply || candidates.isEmpty()) {
-            return false
+    private suspend fun generateAiPurifyParagraph(
+        selections: List<AiPurifySelection>,
+        book: Book,
+    ): AiPurifyResultUi = withContext(IO) {
+        val limit = AiConfig.purifyParagraphLimit
+        check(selections.sumOf { selected -> selected.slices.sumOf { it.end - it.start } } <= limit) {
+            getString(R.string.ai_purify_selection_too_long, limit)
         }
-        return !AiConfig.purifyChapterExceptionIntercept
+        val patches = mutableListOf<AiPurifyChapterPatch>()
+        val models = mutableListOf<String>()
+        val original = mutableListOf<String>()
+        val cleaned = mutableListOf<String>()
+        var deleted = 0
+        val bookUrl = book.bookUrl
+        val bookWatermarks = LocalBook.readAvailableTxt(book) { reader ->
+            AiPurifyBookWatermarks.fromLocalText(reader) { ensureActive() }
+        }
+        for ((sample, slices) in selections) {
+            val inputs = slices.map { slice ->
+                val text = sample.paragraphs[slice.id - 1]
+                AiPurifyInput(
+                    id = slice.id,
+                    input = text.substring(slice.start, slice.end),
+                    before = text.substring(0, slice.start).takeLast(240).ifEmpty { null },
+                    after = text.substring(slice.end).take(240).ifEmpty { null },
+                    wholeParagraph = slice.start == 0 && slice.end == text.length,
+                )
+            }.mapIndexed { index, input ->
+                // Neighbors outside this selection are useful even for a single short fragment.
+                val before = if (index == 0) sample.paragraphs.getOrNull(input.id - 2) else null
+                val after = if (index == slices.lastIndex) sample.paragraphs.getOrNull(input.id) else null
+                input.copy(
+                    before = (before?.plus("\n").orEmpty() + input.before.orEmpty()).takeLast(240).ifEmpty { null },
+                    after = (input.after.orEmpty() + after?.let { "\n" + it }.orEmpty()).take(240).ifEmpty { null },
+                )
+            }
+            val result = AiPurifyHelper.purify(inputs, bookWatermarks)
+            result.model?.let(models::add)
+            val grouped = result.rules.groupBy { it.id }
+            val byId = slices.associateBy { it.id }
+            val edits = result.rules.map { edit -> edit.copy(start = edit.start + byId.getValue(edit.id).start) }
+            if (edits.isNotEmpty()) patches.add(sample.patch(edits))
+            for (input in inputs) {
+                original.add(input.input)
+                cleaned.add(AiPurifyEdits.apply(input.input, grouped[input.id].orEmpty()) ?: input.input)
+            }
+            deleted += edits.sumOf { (it.old.length - it.new.length).coerceAtLeast(0) }
+        }
+        val before = original.joinToString("\n")
+        val after = cleaned.joinToString("\n")
+        AiPurifyResultUi(
+            model = formatAiPurifyModelNames(models),
+            originalCount = before.length,
+            cleanedCount = after.length,
+            paragraph = AiPurifyParagraphUi(before, after, deleted, aiPurifyTextDiff(before, after)),
+            apply = { applyAiPurify(bookUrl, patches) },
+        )
     }
 
     private fun canShowDialogSafely(): Boolean {
         return !isFinishing && !isDestroyed
-    }
-
-    private fun Dialog.dismissSafely() {
-        runCatching {
-            if (isShowing) {
-                dismiss()
-            }
-        }
-    }
-
-    private fun showAiPurifyProgressDialog(title: String): Dialog {
-        lateinit var progressDialog: Dialog
-        progressDialog = showReadComposeDialog(
-            context = this,
-            cancelOnTouchOutside = false,
-        ) {
-            AiPurifyProgressDialogContent(
-                title = title,
-                cancelLabel = getString(R.string.cancel),
-                onCancel = progressDialog::cancel,
-            )
-        }
-        progressDialog.setOnCancelListener {
-            aiPurifyJob?.cancel()
-        }
-        return progressDialog
     }
 
     private fun showAiPurifyErrorIfNeeded(titleResource: Int, error: Throwable) {
@@ -1322,922 +1440,317 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    private data class AiPurifyChapterSample(
-        val index: Int,
-        val title: String,
-        val paragraphs: List<String>
-    )
-
-    private data class AiPurifyChapterFailure(
-        val sample: AiPurifyChapterSample,
-        val error: Throwable
-    )
-
-    private data class AiPurifyRuleCandidate(
-        val pattern: String,
-        val replacement: String,
-        val evidenceLabels: MutableList<String>,
-        val type: String = "typo"
-    )
-
-    private data class AiPurifyRuleSource(
-        val chapterIndex: Int,
-        val paragraphIndex: Int,
-        val text: String
-    )
-
-    private data class AiPurifyRulePart(
-        val pattern: String,
-        val replacement: String,
-        val generalPattern: String? = null,
-        val generalReplacement: String? = null,
-        val hasRawDeletion: Boolean = false,
-        val hasRawReplacement: Boolean = false,
-        val deletedPattern: String = ""
-    )
-
-    private data class AiPurifyRuleDiff(
-        val parts: List<AiPurifyRulePart>,
-        val hasInsertion: Boolean
-    )
-
-    private data class AiPurifyDiffOp(
-        val kind: Int,
-        val original: String,
-        val cleaned: String
-    )
-
-    private fun applyAiPurifyResult(result: AiPurifyResult) {
-        if (result.original == result.cleaned) {
-            toastOnUi("AI 未修改任何内容")
-            return
-        }
-        applyAiPurifyResults(listOf(result))
+    private data class AiPurifyChapterSample(val chapter: BookChapter, val paragraphs: List<String>) {
+        fun patch(edits: List<AiPurifyEdit>) = AiPurifyChapterPatch(
+            chapter.url, chapter.index, AiPurifyChapterPatch.digest(paragraphs), edits,
+        )
     }
 
-    private fun applyAiPurifyResults(results: List<AiPurifyResult>) {
-        val changedResults = results
-            .filter { it.original != it.cleaned }
-        if (changedResults.isEmpty()) {
-            toastOnUi("AI 未修改任何内容")
-            return
-        }
-        lifecycleScope.launch {
-            try {
-                withContext(IO) {
-                    val scope = currentReplaceScope()
-                    val maxOrder = appDb.replaceRuleDao.maxOrder
-                    val baseId = System.currentTimeMillis()
-                    val rules = changedResults.mapIndexed { index, result ->
-                        ReplaceRule(
-                            id = baseId + index,
-                            name = result.original.ruleNamePreview(),
-                            group = "AI净化",
-                            pattern = result.original,
-                            replacement = result.cleaned,
-                            scope = scope,
-                            scopeTitle = false,
-                            scopeContent = true,
-                            isEnabled = true,
-                            isRegex = false,
-                            timeoutMillisecond = 3000L,
-                            order = maxOrder + index + 1
-                        )
-                    }
-                    appDb.replaceRuleDao.insert(*rules.toTypedArray())
-                    ContentProcessor.upReplaceRules()
+    private data class AiPurifySelection(val sample: AiPurifyChapterSample, val slices: List<AiPurifyChapterSlice>)
+
+    private suspend fun applyAiPurify(bookUrl: String, patches: List<AiPurifyChapterPatch>, partial: Boolean = false) {
+        val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }?.copy() ?: return
+        val batch = withContext(IO) {
+            withChapterCachePublication(bookUrl) {
+                val verified = patches.filter { it.edits.isNotEmpty() }.mapNotNull { patch ->
+                    val chapter = appDb.bookChapterDao.getChapterByUrl(bookUrl, patch.url) ?: return@mapNotNull null
+                    val current = loadPurifySample(book, chapter) ?: return@mapNotNull null
+                    if (AiPurifyChapterPatch.digest(current.paragraphs) == patch.sourceDigest) {
+                        patch.copy(chapterIndex = chapter.index)
+                    } else null
                 }
-                ReadBook.book?.let { book ->
-                    if (!book.getUseReplaceRule()) {
-                        book.setUseReplaceRule(true)
-                        ReadBook.saveRead()
-                    }
-                }
-                viewModel.replaceRuleChanged()
-                toastOnUi(
-                    if (changedResults.size == 1) {
-                        getString(R.string.ai_purify_saved)
-                    } else {
-                        "已添加 ${changedResults.size} 条AI净化规则"
-                    }
-                )
-            } catch (e: Throwable) {
-                showAiPurifyErrorIfNeeded(R.string.ai_purify, e)
+                if (verified.isEmpty()) null else AiPurifyStore.append(bookUrl, verified)
             }
         }
-    }
-
-    private fun applyAiPurifyRuleCandidates(candidates: List<AiPurifyRuleCandidate>) {
-        val selectedCandidates = candidates
-            .filter { it.pattern.isNotBlank() && !it.pattern.isNormalizedSameAs(it.replacement) }
-        if (selectedCandidates.isEmpty()) {
-            toastOnUi("未选择有效净化规则")
+        if (batch == null) {
+            toastOnUi(R.string.ai_purify_text_changed)
             return
         }
+        viewModel.aiPurifyChanged(bookUrl, batch.chapters.map { it.chapterIndex })
+        if (ReadBook.book?.bookUrl != bookUrl || !canShowDialogSafely()) return
+        val message = if (partial || batch.chapters.size < patches.size) {
+            getString(R.string.ai_purify_partial_applied, batch.editCount)
+        } else {
+            resources.getQuantityString(R.plurals.ai_purify_applied_count, batch.editCount, batch.editCount)
+        }
+        binding.readView.longSnackbar(message, getString(R.string.ai_purify_view_changes)) {
+            showLastAiPurify(bookUrl, batch.id)
+        }
+    }
+
+    private fun showLastAiPurify(bookUrl: String, expectedBatch: String? = null) {
         lifecycleScope.launch {
             try {
-                withContext(IO) {
-                    val scope = currentReplaceScope()
-                    val maxOrder = appDb.replaceRuleDao.maxOrder
-                    val baseId = System.currentTimeMillis()
-                    val rules = selectedCandidates.mapIndexed { index, candidate ->
-                        ReplaceRule(
-                            id = baseId + index,
-                            name = candidate.pattern.ruleNamePreview(),
-                            group = "AI净化",
-                            pattern = candidate.pattern,
-                            replacement = candidate.replacement,
-                            scope = scope,
-                            scopeTitle = false,
-                            scopeContent = true,
-                            isEnabled = true,
-                            isRegex = false,
-                            timeoutMillisecond = 3000L,
-                            order = maxOrder + index + 1
-                        )
-                    }
-                    appDb.replaceRuleDao.insert(*rules.toTypedArray())
-                    ContentProcessor.upReplaceRules()
+                val batch = withContext(IO) { AiPurifyStore.latest(bookUrl) }
+                if (!canShowDialogSafely() || ReadBook.book?.bookUrl != bookUrl) return@launch
+                if (batch == null || expectedBatch != null && batch.id != expectedBatch) {
+                    toastOnUi(R.string.ai_purify_no_recent_changes)
+                    return@launch
                 }
-                ReadBook.book?.let { book ->
-                    if (!book.getUseReplaceRule()) {
-                        book.setUseReplaceRule(true)
-                        ReadBook.saveRead()
+                showAiPurifyCompleted(batch.chapters.flatMap { it.ruleEntries() }.map { it.second }) {
+                    lifecycleScope.launch {
+                        try {
+                            val undone = withContext(IO) {
+                                withChapterCachePublication(bookUrl) { AiPurifyStore.undoLatest(bookUrl, batch.id) }
+                            }
+                            if (undone) {
+                                viewModel.aiPurifyChanged(bookUrl, batch.chapters.map { it.chapterIndex })
+                                toastOnUi(R.string.ai_purify_undone)
+                            } else {
+                                toastOnUi(R.string.ai_purify_no_recent_changes)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            toastOnUi(error.generationFailureMessage(this@ReadBookActivity))
+                        }
                     }
                 }
-                viewModel.replaceRuleChanged()
-                toastOnUi(
-                    if (selectedCandidates.size == 1) {
-                        getString(R.string.ai_purify_saved)
-                    } else {
-                        "已添加 ${selectedCandidates.size} 条AI净化规则"
-                    }
-                )
-            } catch (e: Throwable) {
-                showAiPurifyErrorIfNeeded(R.string.ai_purify, e)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                toastOnUi(error.generationFailureMessage(this@ReadBookActivity))
             }
         }
     }
 
     override fun onClickAiPurifyChapter() {
-        showAiPurifyChapterRangeDialog()
+        openAiPurifyDrawer()
     }
 
-    override fun onOpenAiPurifySettings() {
+    private fun onClickAiSceneIllustration() {
+        val book = ReadBook.book?.takeIf { it.menuCapabilities.textContent } ?: return
+        val selection = binding.readView.sceneIllustrationSelection()
+        if (selection.isEmpty()) {
+            toastOnUi(R.string.reader_scene_select_text)
+            return
+        }
+        sceneIllustrationSession?.dispose()
+        binding.readView.cancelSelect()
+        sceneIllustrationSession = ReaderManualIllustrationSession(this, book.copy(), selection,
+            inlineIllustrations, ReaderScenePreferences.load(book.bookUrl)).also { it.open() }
+    }
+
+    private fun relayoutSceneDraft(draft: ReaderSceneDraft) {
+        if (ReadBook.book?.bookUrl == draft.chapter.bookUrl &&
+            draft.chapter.index in (ReadBook.durChapterIndex - 1)..(ReadBook.durChapterIndex + 1)) {
+            ReadBook.loadContent(draft.chapter.index, resetPageOffset = false) {
+                binding.readView.post { binding.readView.finishSceneDraftLayout(draft) }
+            }
+        }
+    }
+
+    internal fun onSceneDraftAction(id: String, action: SceneDraftAction) = inlineIllustrations.action(id, action)
+
+    internal fun onSceneAppearanceChanged(bookUrl: String) {
+        val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl } ?: return
+        binding.readView.cancelSceneDraftFollow()
+        sceneNavigationJob?.cancel()
+        sceneNavigationJob = null
+        if (book.isEpub) binding.readView.refreshEpubStyle()
+        else ReadBook.loadContent(resetPageOffset = false)
+    }
+
+    internal fun onSavedScenePreview(saved: ReaderSceneIllustrations.Saved, onDeleted: () -> Unit = {}) =
+        inlineIllustrations.previewSaved(saved, onDeleted)
+
+    internal fun jumpToSavedSceneIllustration(saved: ReaderSceneIllustrations.Saved, onUnavailable: () -> Unit) {
+        val book = ReadBook.book?.takeIf { it.bookUrl == saved.chapter.bookUrl } ?: return
+        binding.readView.cancelSceneDraftFollow()
+        sceneNavigationJob?.cancel()
+        sceneNavigationJob = lifecycleScope.launch {
+            val request = coroutineContext[Job]
+            val unavailable: () -> Unit = {
+                if (sceneNavigationJob === request && ReadBook.book === book && !isFinishing && !isDestroyed) {
+                    onUnavailable()
+                }
+            }
+            try {
+                val chapter = withContext(IO) { ReaderSceneIllustrations.resolveChapter(saved) }
+                if (ReadBook.book !== book || isFinishing || isDestroyed) return@launch
+                if (chapter == null || chapter.index !in 0 until ReadBook.chapterSize) return@launch unavailable()
+
+                fun currentChapter() = ReadBook.curTextChapter?.takeIf {
+                    it.isCompleted && it.chapter.bookUrl == chapter.bookUrl && it.chapter.url == chapter.url &&
+                        it.chapter.index == chapter.index && ReadBook.durChapterIndex == chapter.index
+                }
+
+                val target = currentChapter() ?: run {
+                    ReadBook.openChapterAndAwaitLayout(chapter.index)
+                    currentChapter()
+                } ?: return@launch unavailable()
+                binding.readView.revealSceneIllustration(
+                    target, saved.image.id, alignInScroll = true, onUnavailable = unavailable,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                unavailable()
+            }
+        }
+    }
+
+    internal fun refreshSavedSceneIllustration(saved: ReaderSceneIllustrations.Saved) {
+        val chapter = saved.chapter
+        if (isFinishing || isDestroyed || ReadBook.book?.bookUrl != chapter.bookUrl) return
+        if (saved.fromPreviousSource && chapter.url.isEmpty()) {
+            ReadBook.loadContent(resetPageOffset = false)
+        } else if (chapter.index in (ReadBook.durChapterIndex - 1)..(ReadBook.durChapterIndex + 1)) {
+            ReadBook.loadContent(chapter.index, resetPageOffset = false)
+        }
+    }
+
+    override fun onClickAiCharacterCards() {
+        val book = ReadBook.book?.takeIf { it.menuCapabilities.textContent }
+        val chapter = ReadBook.curTextChapter?.takeIf { it.chapter.index == ReadBook.durChapterIndex }
+        if (book == null || chapter == null || chapter.sourceParagraphs.isEmpty()) {
+            toastOnUi(R.string.ai_character_card_candidates_no_text)
+            return
+        }
+        showAiCharacterCardCandidates(
+            book = book.copy(),
+            chapterIndex = chapter.chapter.index,
+            chapterTitle = chapter.title,
+            paragraphs = chapter.sourceParagraphs,
+            onSaved = ::refreshReadingHighlightStyles,
+        )
+    }
+
+    override fun showAiFeatureSettings() {
+        showDialogFragment<ReadAiFeatureSettingsDialog>()
+    }
+
+    internal fun openReaderAiSettings(page: String?) {
         startActivity(Intent(this, ConfigActivity::class.java).apply {
             putExtra("configTag", ConfigTag.AI_CONFIG)
-            putExtra(AiConfigFragment.EXTRA_INITIAL_PAGE, AiConfigFragment.PAGE_PURIFY)
+            if (page != null) {
+                putExtra(AiConfigFragment.EXTRA_INITIAL_PAGE, page)
+                putExtra(ConfigActivity.EXTRA_AI_CONFIG_DIRECT_ENTRY, true)
+            }
         })
     }
 
-    private fun showAiPurifyChapterRangeDialog() {
-        if (ReadBook.chapterSize <= 0) {
-            toastOnUi("当前书籍没有可采样章节")
-            return
+    private suspend fun generateAiPurifyChapters(
+        book: Book,
+        chapterCount: Int,
+        range: IntRange,
+        onChapterLoaded: () -> Unit,
+    ): AiPurifyResultUi = withContext(IO) {
+        check(!range.isEmpty() && range.first >= 0 && range.last < chapterCount) {
+            getString(R.string.ai_purify_sample_range_invalid)
         }
-        val total = ReadBook.chapterSize
         val limit = AiConfig.purifyChapterSampleLimit
-        val currentChapter = (ReadBook.durChapterIndex + 1).coerceIn(1, total)
-        val defaultEnd = (currentChapter + limit - 1).coerceAtMost(total)
-        val customSelected = androidx.compose.runtime.mutableStateOf(false)
-        val startText = androidx.compose.runtime.mutableStateOf(currentChapter.toString())
-        val endText = androidx.compose.runtime.mutableStateOf(defaultEnd.toString())
-        showReadComposeDialog(this, marginDp = 28) { dismiss ->
-            AiPurifyRangeDialogContent(
-                title = getString(R.string.ai_purify_chapter_sample_range),
-                currentChapterLabel = getString(R.string.ai_purify_sample_current_chapter),
-                customRangeLabel = getString(R.string.ai_purify_sample_custom_range),
-                customSelected = customSelected.value,
-                currentChapterHint = getString(R.string.ai_purify_sample_current_hint),
-                hint = getString(R.string.ai_purify_sample_range_hint, total, limit),
-                startLabel = getString(R.string.ai_purify_sample_range_start),
-                endLabel = getString(R.string.ai_purify_sample_range_end),
-                start = startText.value,
-                end = endText.value,
-                cancelLabel = getString(R.string.cancel),
-                confirmLabel = getString(R.string.ai_purify_start),
-                onModeSelected = { customSelected.value = it },
-                onStartChanged = { startText.value = it },
-                onEndChanged = { endText.value = it },
-                onCancel = dismiss,
-                onConfirm = {
-                    if (!customSelected.value) {
-                        dismiss()
-                        startAiPurifyChapterRange(
-                            ReadBook.durChapterIndex,
-                            ReadBook.durChapterIndex,
-                        )
-                    } else {
-                        val start = startText.value.toIntOrNull()
-                        val end = endText.value.toIntOrNull()
-                        when {
-                            start == null || end == null || start > end ->
-                                toastOnUi(getString(R.string.ai_purify_sample_range_invalid))
-                            start < 1 || end > total ->
-                                toastOnUi(
-                                    getString(R.string.ai_purify_sample_range_out_of_bounds, total)
-                                )
-                            end - start + 1 > limit ->
-                                toastOnUi(getString(R.string.ai_purify_sample_range_exceeded, limit))
-                            else -> {
-                                dismiss()
-                                startAiPurifyChapterRange(start - 1, end - 1)
-                            }
-                        }
-                    }
-                },
-            )
+        check(range.last - range.first + 1 <= limit) {
+            getString(R.string.ai_purify_sample_range_exceeded, limit)
         }
-    }
-
-    private fun startAiPurifyChapterRange(startIndex: Int, endIndex: Int) {
-        val sampleCount = endIndex - startIndex + 1
-        if (sampleCount <= 0 || startIndex < 0 || endIndex >= ReadBook.chapterSize) {
-            toastOnUi(getString(R.string.ai_purify_sample_range_invalid))
-            return
-        }
-        val sampleLimit = AiConfig.purifyChapterSampleLimit
-        if (sampleCount > sampleLimit) {
-            toastOnUi(getString(R.string.ai_purify_sample_range_exceeded, sampleLimit))
-            return
-        }
-        aiPurifyJob?.cancel()
-        val waitDialog = showAiPurifyProgressDialog(
-            if (sampleCount == 1) {
-                getString(R.string.ai_purify_chapter)
-            } else {
-                getString(R.string.ai_purify_chapter_sampling, sampleCount)
-            }
-        )
-        aiPurifyJob = lifecycleScope.launch {
+        val failures = mutableListOf<Pair<Int, Exception>>()
+        val samples = range.mapNotNull { index ->
+            ensureActive()
             try {
-                val startedAt = SystemClock.elapsedRealtime()
-                val samples = withContext(IO) {
-                    loadAiPurifyChapterSamples(startIndex, endIndex)
-                }
-                val ruleAttempts = withContext(IO) {
-                    val semaphore = Semaphore(AiConfig.purifyChapterConcurrencyLimit)
-                    samples.map { sample ->
-                        async {
-                            semaphore.withPermit {
-                                runCatching {
-                                    sample to AiPurifyHelper.generateRuleCandidates(
-                                        sample.paragraphs,
-                                        sample.title
-                                    )
-                                }
-                            }
-                        }
-                    }.awaitAll()
-                }
-                val ruleResults = ruleAttempts.mapNotNull { it.getOrNull() }
-                val failures = ruleAttempts.mapIndexedNotNull { index, result ->
-                    result.exceptionOrNull()?.let { error ->
-                        AiPurifyChapterFailure(samples[index], error)
-                    }
-                }
-                if (ruleResults.isEmpty() && failures.isNotEmpty()) {
-                    throw NoStackTraceException(formatAiPurifyChapterFailures(failures))
-                }
-                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
-                val candidates = buildAiPurifyRuleCandidatesFromGenerated(ruleResults)
-                waitDialog.dismissSafely()
-                if (failures.isNotEmpty()) {
-                    toastOnUi("已跳过 ${failures.size} 章失败结果，可重试")
-                }
-                when {
-                    candidates.isEmpty() -> toastOnUi("AI 未生成可应用的净化规则")
-                    shouldAutoApplyAiPurifyChapterCandidates(sampleCount, candidates) ->
-                        applyAiPurifyRuleCandidates(candidates)
-                    else -> showAiPurifyChapterConfirmDialog(
-                        candidates = candidates,
-                        originalCharCount = ruleResults.sumOf { it.second.originalCharCount },
-                        cleanedCharCount = estimateAiPurifyCleanedCount(samples, candidates),
-                        model = formatAiPurifyModelNames(ruleResults.mapNotNull { it.second.model }),
-                        elapsedMs = elapsedMs,
-                        sampleStartIndex = startIndex,
-                        sampleEndIndex = endIndex
-                    )
-                }
-            } catch (e: Throwable) {
-                waitDialog.dismissSafely()
-                showAiPurifyErrorIfNeeded(R.string.ai_purify_chapter, e)
-            }
-        }
-    }
-
-    private fun formatAiPurifyChapterFailures(failures: List<AiPurifyChapterFailure>): String {
-        return buildString {
-            append("AI 净化失败 ")
-            append(failures.size)
-            append(" 章")
-            failures.take(5).forEach { failure ->
-                append('\n')
-                append("第")
-                append(failure.sample.index + 1)
-                append("章")
-                failure.sample.title.takeIf { it.isNotBlank() }?.let {
-                    append("《")
-                    append(it)
-                    append("》")
-                }
-                append("：")
-                append(failure.error.localizedMessage ?: failure.error.toString())
-            }
-            if (failures.size > 5) {
-                append("\n...")
-            }
-        }
-    }
-
-    private fun loadAiPurifyChapterSamples(startIndex: Int, endIndex: Int): List<AiPurifyChapterSample> {
-        val book = ReadBook.book ?: throw NoStackTraceException("当前书籍为空")
-        val processor = ContentProcessor.get(book)
-        return (startIndex..endIndex).map { index ->
-            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)
-                ?: throw NoStackTraceException("找不到第${index + 1}章")
-            val rawContent = BookHelp.getContent(book, chapter)
-                ?: throw NoStackTraceException("第${index + 1}章正文未缓存，请先打开或缓存该章节后再净化")
-            val bookContent = processor.getContent(book, chapter, rawContent)
-            val paragraphs = bookContent.textList
-                .map { AiPurifyHelper.normalizeSelectedText(it) }
-                .filter { it.isNotBlank() }
-            if (paragraphs.isEmpty()) {
-                throw NoStackTraceException("第${index + 1}章正文为空")
-            }
-            AiPurifyChapterSample(
-                index = index,
-                title = chapter.title,
-                paragraphs = paragraphs
-            )
-        }
-    }
-
-    private fun showAiPurifyChapterConfirmDialog(
-        candidates: List<AiPurifyRuleCandidate>,
-        originalCharCount: Int,
-        cleanedCharCount: Int,
-        model: String,
-        elapsedMs: Long,
-        sampleStartIndex: Int,
-        sampleEndIndex: Int
-    ) {
-        if (candidates.isEmpty()) {
-            toastOnUi("AI 未生成可应用的净化规则")
-            return
-        }
-        val ruleUi = candidates.map { it.toAiPurifyRuleUi() }
-        showReadComposeDialog(this) { dismiss ->
-            AiPurifyChapterConfirmDialogContent(
-                title = getString(R.string.ai_purify_chapter_confirm),
-                summary = AiPurifyChapterSummaryUi(
-                    originalCount = originalCharCount.toString(),
-                    cleanedCount = cleanedCharCount.toString(),
-                    elapsed = formatAiPurifyElapsed(elapsedMs),
-                    model = model,
-                ),
-                rules = ruleUi,
-                originalCountLabel = getString(R.string.ai_purify_chapter_original_count),
-                cleanedCountLabel = getString(R.string.ai_purify_chapter_cleaned_count),
-                ruleCountLabel = getString(R.string.ai_purify_chapter_rule_count),
-                elapsedLabel = getString(R.string.ai_purify_api_elapsed),
-                modelLabel = getString(R.string.ai_purify_model),
-                hitCountColumnLabel = getString(R.string.ai_purify_rule_column_hit_count),
-                typeColumnLabel = getString(R.string.ai_purify_rule_column_type),
-                contentColumnLabel = getString(R.string.ai_purify_rule_column_content),
-                selectAllLabel = getString(R.string.select_all),
-                clearSelectionLabel = getString(R.string.revert_selection),
-                retryLabel = getString(R.string.ai_purify_retry),
-                cancelLabel = getString(R.string.cancel),
-                applyLabel = getString(R.string.ai_purify_apply),
-                onRuleClick = { index ->
-                    candidates.getOrNull(index)?.let(::showAiPurifyRuleDetailDialog)
-                },
-                onRetry = {
-                    dismiss()
-                    startAiPurifyChapterRange(sampleStartIndex, sampleEndIndex)
-                },
-                onCancel = dismiss,
-                onApply = { selectedIndexes ->
-                    val selectedCandidates = candidates.filterIndexed { index, _ ->
-                        index in selectedIndexes
-                    }
-                    if (selectedCandidates.isEmpty()) {
-                        toastOnUi("未选择净化规则")
-                    } else {
-                        dismiss()
-                        applyAiPurifyRuleCandidates(selectedCandidates)
-                    }
-                },
-            )
-        }
-    }
-
-    private fun formatAiPurifyModelNames(models: List<String>): String {
-        val distinctModels = models
-            .filter { it.isNotBlank() }
-            .distinct()
-        if (distinctModels.isEmpty()) {
-            return formatAiPurifyModel(null)
-        }
-        return if (distinctModels.size == 1) {
-            distinctModels.first()
-        } else {
-            "${distinctModels.first()} +${distinctModels.size - 1}"
-        }
-    }
-
-    private fun formatAiPurifyModel(model: String?): String {
-        return model?.takeIf { it.isNotBlank() }
-            ?: getString(R.string.ai_purify_model_unknown)
-    }
-
-    private fun formatAiPurifyElapsed(elapsedMs: Long): String {
-        return getString(R.string.ai_purify_elapsed_seconds, elapsedMs / 1000f)
-    }
-
-    private fun showAiPurifyRuleDetailDialog(candidate: AiPurifyRuleCandidate) {
-        showReadComposeDialog(this, marginDp = 28) { dismiss ->
-            AiPurifyRuleDetailDialogContent(
-                title = getString(R.string.ai_purify_rule_detail),
-                originalLabel = getString(R.string.original_text),
-                cleanedLabel = getString(R.string.ai_purify_cleaned_text),
-                deletedLabel = getString(R.string.ai_purify_deleted_content),
-                rule = candidate.toAiPurifyRuleUi(),
-                closeLabel = getString(R.string.close),
-                onClose = dismiss,
-            )
-        }
-    }
-
-    private fun AiPurifyRuleCandidate.toAiPurifyRuleUi() = AiPurifyRuleUi(
-        hitCount = getString(R.string.ai_purify_rule_hit_count_value, evidenceLabels.size),
-        type = aiPurifyRuleTypeLabel(),
-        summary = aiPurifyRuleContentSummary(),
-        original = pattern,
-        cleaned = replacement.ifBlank {
-            getString(R.string.ai_purify_rule_deleted_result)
-        },
-        deleted = aiPurifyRuleBriefContentSummary(),
-    )
-
-    private fun AiPurifyRuleCandidate.aiPurifyRuleTypeLabel(): String {
-        return when (type) {
-            "typo" -> getString(R.string.ai_purify_rule_type_typo)
-            "noise" -> getString(R.string.ai_purify_rule_type_noise)
-            "ad" -> getString(R.string.ai_purify_rule_type_ad)
-            else -> when {
-                replacement.isEmpty() -> getString(R.string.ai_purify_rule_type_delete)
-                pattern.isNotEmpty() -> getString(R.string.ai_purify_rule_type_replace)
-                else -> getString(R.string.ai_purify_rule_type_change)
-            }
-        }
-    }
-
-    private fun AiPurifyRuleCandidate.aiPurifyRuleContentSummary(): String {
-        return if (replacement.isEmpty()) {
-            getString(R.string.ai_purify_deleted_change, pattern)
-        } else {
-            getString(R.string.ai_purify_replaced_change, "$pattern -> $replacement")
-        }
-    }
-
-    private fun AiPurifyRuleCandidate.aiPurifyRuleBriefContentSummary(): String {
-        if (replacement.isEmpty()) {
-            return getString(R.string.ai_purify_deleted_change, pattern.compactAiPurifyRulePreview())
-        }
-        val diff = AiPurifyResult(
-            original = pattern,
-            cleaned = replacement,
-            deletedCount = 0,
-            replacementCount = 0,
-            deletedPreview = "",
-            replacementPreview = "",
-            canAutoApply = true,
-            riskReason = null,
-            model = null
-        ).toAiPurifyRuleDiff()
-        val changes = arrayListOf<String>()
-        val deletedPreview = diff.parts
-            .filter { it.replacement.isEmpty() }
-            .joinToString("") { it.pattern }
-            .compactAiPurifyRulePreview()
-        if (deletedPreview.isNotBlank()) {
-            changes.add(getString(R.string.ai_purify_deleted_change, deletedPreview))
-        }
-        val replacementPreview = diff.parts
-            .filter { it.replacement.isNotEmpty() }
-            .map {
-                val oldValue = (it.generalPattern ?: it.pattern).compactAiPurifyRulePreview(18)
-                val newValue = (it.generalReplacement ?: it.replacement).compactAiPurifyRulePreview(18)
-                "$oldValue -> $newValue"
-            }
-            .filterNot { it.isSameSideReplacementPreview() }
-            .joinToString("、")
-            .compactAiPurifyRulePreview()
-        if (replacementPreview.isNotBlank()) {
-            changes.add(getString(R.string.ai_purify_replaced_change, replacementPreview))
-        }
-        return changes.joinToString("\n").ifBlank {
-            getString(
-                R.string.ai_purify_replaced_change,
-                "${pattern.compactAiPurifyRulePreview(28)} -> ${replacement.compactAiPurifyRulePreview(28)}"
-            )
-        }
-    }
-
-    private fun String.compactAiPurifyRulePreview(maxLength: Int = 56): String {
-        val compact = replace("\n", "\\n").trim()
-        return if (compact.length <= maxLength) {
-            compact
-        } else {
-            compact.take(maxLength) + "..."
-        }
-    }
-
-    private fun buildAiPurifyRuleCandidatesFromGenerated(
-        sampleResults: List<Pair<AiPurifyChapterSample, AiPurifyRuleGenerateResult>>
-    ): List<AiPurifyRuleCandidate> {
-        val sources = sampleResults.flatMap { (sample, _) -> sample.aiPurifyRuleSources() }
-        val directRules = sampleResults
-            .flatMap { it.second.rules }
-            .filter { AiConfig.isPurifyChapterRuleTypeEnabled(it.type) }
-        val candidates = linkedMapOf<String, AiPurifyRuleCandidate>()
-        val derivedRules = directRules
-            .flatMap { it.derivedAiPurifyTypoRules() }
-            .distinct()
-            .filter { (pattern, replacement) ->
-                sources.aiPurifyEvidenceLabels(pattern).distinct().size > 1 &&
-                        !pattern.isNormalizedSameAs(replacement)
-            }
-        derivedRules.forEach { (pattern, replacement) ->
-            candidates.addAiPurifyRuleCandidate(
-                type = "typo",
-                pattern = pattern,
-                replacement = replacement,
-                sources = sources
-            )
-        }
-        directRules.forEach { rule ->
-            if (rule.old.isBlank() || rule.old.isNormalizedSameAs(rule.new)) {
-                return@forEach
-            }
-            if (
-                rule.type == "typo" &&
-                derivedRules.any { (pattern, replacement) ->
-                    rule.old.replace(pattern, replacement) == rule.new
-                }
-            ) {
-                return@forEach
-            }
-            candidates.addAiPurifyRuleCandidate(
-                type = rule.type,
-                pattern = rule.old,
-                replacement = rule.new,
-                sources = sources
-            )
-        }
-        return candidates.values.toList()
-    }
-
-    private fun MutableMap<String, AiPurifyRuleCandidate>.addAiPurifyRuleCandidate(
-        type: String,
-        pattern: String,
-        replacement: String,
-        sources: List<AiPurifyRuleSource>
-    ) {
-        if (pattern.isBlank() || pattern.isNormalizedSameAs(replacement)) {
-            return
-        }
-        val evidenceLabels = sources.aiPurifyEvidenceLabels(pattern)
-        if (evidenceLabels.isEmpty()) {
-            return
-        }
-        val key = pattern + "\u0000" + replacement
-        val candidate = getOrPut(key) {
-            AiPurifyRuleCandidate(
-                pattern = pattern,
-                replacement = replacement,
-                evidenceLabels = arrayListOf(),
-                type = type
-            )
-        }
-        candidate.evidenceLabels.addAll(evidenceLabels)
-    }
-
-    private fun AiPurifyGeneratedRule.derivedAiPurifyTypoRules(): List<Pair<String, String>> {
-        if (type != "typo" || old.length != new.length || old.length < 2) {
-            return emptyList()
-        }
-        val rules = arrayListOf<Pair<String, String>>()
-        old.indices.forEach { index ->
-            val oldChar = old[index]
-            val newChar = new[index]
-            if (!oldChar.isSafeAiPurifyVariantReplacement(newChar)) {
-                return@forEach
-            }
-            val starts = listOf(index - 1, index)
-            starts.forEach { start ->
-                if (start < 0 || start + 2 > old.length) {
-                    return@forEach
-                }
-                val pattern = old.substring(start, start + 2)
-                val replacement = new.substring(start, start + 2)
-                if (
-                    pattern != replacement &&
-                    pattern.any { it == oldChar } &&
-                    pattern.all { it.isCjkIdeographForAiPurify() }
-                ) {
-                    rules.add(pattern to replacement)
-                }
-            }
-        }
-        return rules.distinct()
-    }
-
-    private fun Char.isSafeAiPurifyVariantReplacement(replacement: Char): Boolean {
-        return when (this) {
-            '幺', '麽' -> replacement == '么'
-            '擡' -> replacement == '抬'
-            else -> false
-        }
-    }
-
-    private fun AiPurifyChapterSample.aiPurifyRuleSources(): List<AiPurifyRuleSource> {
-        return paragraphs.mapIndexedNotNull { index, text ->
-            val source = AiPurifyHelper.normalizeSelectedText(text)
-            if (source.isBlank() || index == 0 && source == title) {
+                val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)
+                    ?: throw NoStackTraceException(getString(R.string.ai_purify_chapter_missing))
+                loadPurifySample(book, chapter)
+                    ?: throw NoStackTraceException(getString(R.string.ai_purify_chapter_uncached))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failures.add(index to error)
                 null
-            } else {
-                AiPurifyRuleSource(
-                    chapterIndex = this.index,
-                    paragraphIndex = index + 1,
-                    text = source
-                )
             }
         }
-    }
-
-    private fun List<AiPurifyRuleSource>.aiPurifyEvidenceLabels(pattern: String): List<String> {
-        return flatMap { source ->
-            val count = source.text.countAiPurifyLiteralHits(pattern)
-            List(count) {
-                getString(
-                    R.string.ai_purify_rule_chapter_paragraph_value,
-                    source.chapterIndex + 1,
-                    source.paragraphIndex
-                )
-            }
+        val bookWatermarks = LocalBook.readAvailableTxt(book) { reader ->
+            AiPurifyBookWatermarks.fromLocalText(reader) { ensureActive() }
         }
-    }
-
-    private fun String.countAiPurifyLiteralHits(pattern: String): Int {
-        if (pattern.isEmpty()) {
-            return 0
-        }
-        var count = 0
-        var start = indexOf(pattern)
-        while (start >= 0) {
-            count++
-            start = indexOf(pattern, start + pattern.length)
-        }
-        return count
-    }
-
-    private fun estimateAiPurifyCleanedCount(
-        samples: List<AiPurifyChapterSample>,
-        candidates: List<AiPurifyRuleCandidate>
-    ): Int {
-        return samples
-            .flatMap { it.aiPurifyRuleSources() }
-            .sumOf { source ->
-                candidates.fold(source.text) { text, candidate ->
-                    text.replace(candidate.pattern, candidate.replacement)
-                }.length
-            }
-    }
-
-    private fun Char.isCjkIdeographForAiPurify(): Boolean {
-        return when (Character.UnicodeBlock.of(this)) {
-            Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS,
-            Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A,
-            Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_B,
-            Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS -> true
-            else -> false
-        }
-    }
-
-    private fun AiPurifyResult.toAiPurifyRuleDiff(): AiPurifyRuleDiff {
-        if (original == cleaned) {
-            return AiPurifyRuleDiff(emptyList(), false)
-        }
-        val cellCount = (original.length + 1L) * (cleaned.length + 1L)
-        if (cellCount > 4_000_000L) {
-            return AiPurifyRuleDiff(listOf(AiPurifyRulePart(original, cleaned)), false)
-        }
-        val width = cleaned.length + 1
-        val cost = IntArray((original.length + 1) * width)
-        for (i in 0..original.length) {
-            cost[i * width] = i
-        }
-        for (j in 0..cleaned.length) {
-            cost[j] = j
-        }
-        for (i in 1..original.length) {
-            for (j in 1..cleaned.length) {
-                val replaceCost = if (original[i - 1] == cleaned[j - 1]) 0 else 1
-                cost[i * width + j] = minOf(
-                    cost[(i - 1) * width + j] + 1,
-                    cost[i * width + j - 1] + 1,
-                    cost[(i - 1) * width + j - 1] + replaceCost
-                )
-            }
-        }
-        val ops = arrayListOf<AiPurifyDiffOp>()
-        var i = original.length
-        var j = cleaned.length
-        while (i > 0 || j > 0) {
-            val current = cost[i * width + j]
-            if (
-                i > 0 &&
-                j > 0 &&
-                original[i - 1] == cleaned[j - 1] &&
-                current == cost[(i - 1) * width + j - 1]
-            ) {
-                ops.add(AiPurifyDiffOp(0, original[i - 1].toString(), cleaned[j - 1].toString()))
-                i--
-                j--
-            } else if (
-                i > 0 &&
-                j > 0 &&
-                current == cost[(i - 1) * width + j - 1] + 1
-            ) {
-                ops.add(AiPurifyDiffOp(1, original[i - 1].toString(), cleaned[j - 1].toString()))
-                i--
-                j--
-            } else if (i > 0 && current == cost[(i - 1) * width + j] + 1) {
-                ops.add(AiPurifyDiffOp(2, original[i - 1].toString(), ""))
-                i--
-            } else {
-                ops.add(AiPurifyDiffOp(3, "", cleaned[j - 1].toString()))
-                j--
-            }
-        }
-        ops.reverse()
-        val hasInsertion = ops.any { it.kind == 3 }
-        val parts = arrayListOf<AiPurifyRulePart>()
-        var index = 0
-        while (index < ops.size) {
-            if (ops[index].kind == 0) {
-                index++
-                continue
-            }
-            val rawStart = index
-            while (index < ops.size && ops[index].kind != 0) {
-                index++
-            }
-            val rawEnd = index
-            val rawOps = ops.subList(rawStart, rawEnd)
-            val hasRawDeletion = rawOps.any { it.kind == 2 }
-            val hasRawReplacement = rawOps.any { it.kind == 1 }
-            val deletedPattern = rawOps.joinToString("") {
-                if (it.kind == 2) it.original else ""
-            }
-            val start = expandAiPurifyContextStart(ops, rawStart)
-            val end = expandAiPurifyContextEnd(ops, rawEnd)
-            val originalPart: String
-            val cleanedPart: String
-            if (hasRawDeletion && !hasRawReplacement) {
-                originalPart = deletedPattern
-                cleanedPart = ""
-            } else {
-                originalPart = ops.subList(start, end).joinToString("") { it.original }
-                cleanedPart = ops.subList(start, end).joinToString("") { it.cleaned }
-            }
-            val generalPart = rawOps
-                .takeIf { candidateOps -> candidateOps.all { it.kind == 1 } }
-                ?.let { rawOps ->
-                    val generalPattern = rawOps.joinToString("") { it.original }
-                    val generalReplacement = rawOps.joinToString("") { it.cleaned }
-                    if (
-                        generalPattern.isNotBlank() &&
-                        !generalPattern.isNormalizedSameAs(generalReplacement)
-                    ) {
-                        generalPattern to generalReplacement
-                    } else {
-                        null
+        withContext(Main) { onChapterLoaded() }
+        val semaphore = Semaphore(AiConfig.purifyChapterConcurrencyLimit)
+        val attempts = samples.map { sample ->
+            async {
+                semaphore.withPermit {
+                    try {
+                        Result.success(AiPurifyHelper.generateRuleCandidates(
+                            sample.paragraphs, sample.chapter.title, bookWatermarks, bookStart = sample.chapter.index == 0,
+                        ))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Result.failure(error)
                     }
                 }
-            val part = AiPurifyRulePart(
-                pattern = originalPart,
-                replacement = cleanedPart,
-                generalPattern = generalPart?.first,
-                generalReplacement = generalPart?.second,
-                hasRawDeletion = hasRawDeletion,
-                hasRawReplacement = hasRawReplacement,
-                deletedPattern = deletedPattern
-            )
-            if (part.pattern.isNotBlank() && !part.pattern.isNormalizedSameAs(part.replacement)) {
-                parts.add(part)
             }
+        }.awaitAll()
+        val models = mutableListOf<String>()
+        var originalCount = 0
+        val patches = samples.mapIndexedNotNull { index, sample ->
+            val result = attempts[index].getOrElse {
+                failures.add(sample.chapter.index to (it as Exception))
+                return@mapIndexedNotNull null
+            }
+            result.model?.let(models::add)
+            originalCount += result.originalCharCount
+            result.rules.takeIf { it.isNotEmpty() }?.let(sample::patch)
         }
-        return AiPurifyRuleDiff(parts, hasInsertion)
-    }
-
-    private fun expandAiPurifyContextStart(
-        ops: List<AiPurifyDiffOp>,
-        rawStart: Int
-    ): Int {
-        var start = rawStart
-        var count = 0
-        while (
-            start > 0 &&
-            count < 2 &&
-            ops[start - 1].kind == 0 &&
-            ops[start - 1].original.singleOrNull()?.isCjkIdeographForAiPurify() == true
-        ) {
-            start--
-            count++
+        val failureMessage = failures.takeIf { it.isNotEmpty() }?.let { failed ->
+            failed.groupBy({ (_, error) -> error.generationFailureMessage(this@ReadBookActivity) }, { it.first })
+                .entries.joinToString("\n") { (reason, chapters) ->
+                    val names = chapters.joinToString(", ", limit = 5, truncated = "…") { index ->
+                        getString(R.string.ai_purify_drawer_chapter, index + 1)
+                    }
+                    reason + "\n" + getString(R.string.ai_purify_failed_chapters, chapters.size, names)
+                }
         }
-        return start
+        if (attempts.none { it.isSuccess } && failureMessage != null) throw NoStackTraceException(failureMessage)
+        val entries = patches.flatMap { it.ruleEntries() }
+        AiPurifyResultUi(
+            model = formatAiPurifyModelNames(models),
+            originalCount = originalCount,
+            cleanedCount = originalCount + entries.sumOf { (edit, _) -> edit.new.length - edit.old.length },
+            rules = entries.map { it.second },
+            chapterFailureMessage = failureMessage,
+            apply = { selected ->
+                val selectedPatches = patches.mapNotNull { patch ->
+                    val edits = patch.ruleEntries().filter { (_, rule) -> rule.key in selected }.map { it.first }
+                    if (edits.isEmpty()) null else patch.copy(edits = edits)
+                }
+                applyAiPurify(book.bookUrl, selectedPatches, failureMessage != null)
+            },
+        )
     }
 
-    private fun expandAiPurifyContextEnd(
-        ops: List<AiPurifyDiffOp>,
-        rawEnd: Int
-    ): Int {
-        var end = rawEnd
-        var count = 0
-        while (
-            end < ops.size &&
-            count < 2 &&
-            ops[end].kind == 0 &&
-            ops[end].original.singleOrNull()?.isCjkIdeographForAiPurify() == true
-        ) {
-            end++
-            count++
+    private fun loadPurifySample(book: Book, chapter: BookChapter): AiPurifyChapterSample? {
+        val raw = BookHelp.getContent(book, chapter) ?: return null
+        val content = ContentProcessor.get(book).getContent(book, chapter, raw, includeTitle = false)
+        return AiPurifyChapterSample(chapter, content.textList.map(AiPurifyChapterPatch::paragraph))
+    }
+
+    private fun formatAiPurifyModelNames(models: List<String>): String? {
+        val distinctModels = models.filter { it.isNotBlank() }.distinct()
+        return when (distinctModels.size) {
+            0 -> null
+            1 -> distinctModels.single()
+            else -> distinctModels.first() + " +" + (distinctModels.size - 1)
         }
-        return end
     }
 
-    private fun String.normalizedAiPurifyReplacementPreview(): String {
-        if (isBlank()) return ""
-        return split("、")
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.isSameSideReplacementPreview() }
-            .joinToString("、")
-    }
-
-    private fun String.isSameSideReplacementPreview(): Boolean {
-        val arrowIndex = indexOf(" -> ")
-        if (arrowIndex <= 0) return false
-        val left = substring(0, arrowIndex).trim()
-        val right = substring(arrowIndex + 4)
-            .substringBefore("×")
-            .trim()
-        return left.isNormalizedSameAs(right)
-    }
-
-    private fun String.isNormalizedSameAs(other: String): Boolean {
-        return this == other ||
-                Normalizer.normalize(this, Normalizer.Form.NFKC) ==
-                Normalizer.normalize(other, Normalizer.Form.NFKC)
-    }
-
-    private fun formatAiPurifyInlineChangeSummary(result: AiPurifyResult): String {
-        val changes = arrayListOf<String>()
-        if (result.deletedCount > 0) {
-            changes.add(
-                getString(
-                    R.string.ai_purify_deleted_change,
-                    result.deletedPreview.ifBlank { getString(R.string.ai_purify_deleted_content_none) }
-                )
+    private fun AiPurifyChapterPatch.ruleEntries(): List<Pair<AiPurifyEdit, AiPurifyRuleUi>> =
+        edits.map { edit ->
+            val type = when (edit.type) {
+                "typo" -> R.string.ai_purify_rule_type_typo
+                "ad" -> R.string.ai_purify_rule_type_ad
+                else -> R.string.ai_purify_rule_type_noise
+            }
+            val before = edit.old.replace("\n", "\\n").take(48)
+            val after = edit.new.replace("\n", "\\n").take(48)
+            val rule = AiPurifyRuleUi(
+                key = url + "\u0000" + edit.id + "\u0000" + edit.start,
+                type = getString(type),
+                summary = if (after.isEmpty()) getString(R.string.ai_purify_deleted_change, before)
+                    else getString(R.string.ai_purify_replaced_change, "$before → $after"),
+                original = edit.old,
+                cleaned = edit.new,
+                hits = listOf(AiPurifyRuleHit(chapterIndex + 1, edit.id, 1)),
             )
+            edit to rule
         }
-        val replacement = result.replacementPreview.normalizedAiPurifyReplacementPreview()
-        if (result.replacementCount > 0 && replacement.isNotBlank()) {
-            changes.add(
-                getString(
-                    R.string.ai_purify_replaced_change,
-                    replacement
-                )
-            )
-        }
-        return changes.joinToString("\n")
-            .ifBlank { getString(R.string.ai_purify_change_content_none) }
-    }
-
-    private fun currentReplaceScope(): String {
-        val scopes = arrayListOf<String>()
-        ReadBook.book?.name?.let { scopes.add(it) }
-        ReadBook.bookSource?.bookSourceUrl?.let { scopes.add(it) }
-        return scopes.joinToString(";")
-    }
-
-    private fun String.ruleNamePreview(): String {
-        val compact = replace("\n", " ").trim()
-        return "AI净化: " + if (compact.length <= 40) compact else compact.take(40) + "..."
-    }
 
     /**
      * 文本选择菜单操作完成
@@ -2321,8 +1834,46 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun upMenuView() {
         handler.post {
             observeTextHighlights()
+            observeCharacterNames()
             upMenu()
             binding.readMenu.upBookView()
+        }
+    }
+
+    private fun observeCharacterNames() {
+        val book = ReadBook.book
+        val key = book?.let { BookCharacterProfile.workKey(it.name, it.author) to it.bookUrl }
+        if (key == observedCharacterBook) return
+        observedCharacterBook = key
+        characterNamesObserveJob?.cancel()
+        if (key == null) {
+            ReadBook.characterNameMarks = CharacterNameMarks.empty
+            binding.readView.setCharacterNames(CharacterNameMarks.empty)
+            return
+        }
+        binding.readView.setCharacterNames(ReadBook.characterNameMarks.forBook(key.second))
+        characterNamesObserveJob = lifecycleScope.launch {
+            appDb.bookCharacterDao.flowCharacters(key.first)
+                .map { CharacterNameMarks.from(key.second, it) }
+                .flowOn(IO)
+                .collectLatest { marks ->
+                    if (ReadBook.book?.bookUrl != key.second) return@collectLatest
+                    val previous = ReadBook.characterNameMarks.forBook(key.second)
+                    ReadBook.characterNameMarks = marks
+                    binding.readView.setCharacterNames(marks)
+                    if (!previous.sameEntriesAs(marks) &&
+                        ReadCharacterMarkSettings.load(this@ReadBookActivity).textStyle != null
+                    ) {
+                        refreshReadingHighlightStyles()
+                    }
+                }
+        }
+    }
+
+    private fun refreshReadingHighlightStyles() {
+        if (!binding.readView.refreshHighlightRules()) {
+            ChapterProvider.upStyle()
+            if (isInitFinish) ReadBook.loadContent(resetPageOffset = false)
         }
     }
 
@@ -2472,7 +2023,10 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun upPageAnim(upRecorder: Boolean) {
         lifecycleScope.launch {
-            binding.readView.upPageAnim(upRecorder)
+            val readView = binding.readView
+            if (upRecorder || readView.pendingConfiguredPageAnim != null) {
+                readView.upPageAnim(upRecorder)
+            }
         }
     }
 
@@ -2522,9 +2076,10 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 更新进度条位置
      */
     private fun upSeekBarProgress() {
+        val preview = pageFactory.scrollPreview
         val progress = when (AppConfig.progressBarBehavior) {
-            "page" -> ReadBook.durPageIndex
-            else /* chapter */ -> ReadBook.durChapterIndex
+            "page" -> preview?.pageIndex ?: ReadBook.durPageIndex
+            else /* chapter */ -> preview?.currentChapter?.position ?: ReadBook.durChapterIndex
         }
         binding.readMenu.setSeekPage(progress)
     }
@@ -2639,6 +2194,10 @@ class ReadBookActivity : BaseReadBookActivity(),
         )
     }
 
+    internal fun openTocRules() {
+        startActivity(TxtTocRuleResult.managementIntent(this))
+    }
+
     /**
      * 打开目录
      */
@@ -2715,6 +2274,10 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun showContentSettings() {
         showDialogFragment<ReadContentSettingsDialog>()
+    }
+
+    override fun showCharacterSettings() {
+        showDialogFragment<ReadCharacterSettingsDialog>()
     }
 
     override fun showFloatingSettings() {
@@ -2956,7 +2519,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         autoPageStop()
         when {
             !BaseReadAloudService.isRun -> {
-                ReadAloud.upReadAloudClass()
+                if (ReadAloud.upReadAloudClass() != null) {
+                    ReadAloudMiniPlayer.detach(this)
+                    ReadAloudLauncher.openPlayer(this, autoStart = true)
+                    return
+                }
                 if (binding.readView.aloudStartVisible()) return
                 val scrollPageAnim = ReadBook.pageAnim() == 3
                 if (scrollPageAnim) {
@@ -2980,7 +2547,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
 
             !BaseReadAloudService.isPlay() -> {
-                if (pageChanged) {
+                if (pageChanged && pageFactory.scrollPreview == null) {
                     pageChanged = false
                     startReadAloudFromVisiblePosition()
                 } else {
@@ -3051,13 +2618,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             binding.readView, Gravity.BOTTOM or Gravity.LEFT, x.toInt(),
             binding.root.height + navigationBarHeight - y.toInt()
         )
-    }
-
-    override fun onTocRegexDialogResult(tocRegex: String) {
-        ReadBook.book?.let {
-            it.tocUrl = tocRegex
-            loadChapterList(it)
-        }
     }
 
     private fun sureSyncProgress(progress: BookProgress) {
@@ -3144,11 +2704,12 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun addBookmark() {
         val book = ReadBook.book
-        val page = ReadBook.curTextChapter?.getPage(ReadBook.durPageIndex)
+        val preview = pageFactory.scrollPreview
+        val page = preview?.page ?: ReadBook.curTextChapter?.getPage(ReadBook.durPageIndex)
         if (book != null && page != null) {
             val bookmark = book.createBookMark().apply {
-                chapterIndex = ReadBook.durChapterIndex
-                chapterPos = ReadBook.durChapterPos
+                chapterIndex = preview?.currentChapter?.position ?: ReadBook.durChapterIndex
+                chapterPos = preview?.position ?: ReadBook.durChapterPos
                 chapterName = page.title
                 bookText = page.text.trim()
             }
@@ -3247,13 +2808,16 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onDestroy() {
+        aiPurifySession?.cancel()
+        sceneIllustrationSession?.dispose()
+        sceneIllustrationSession = null
+        inlineIllustrations.dispose()
         epubOpeningPreview?.close()
         epubOpeningPreview = null
         epubOpeningPreparation?.close()
         epubOpeningPreparation = null
         super.onDestroy()
         binding.root.removeCallbacks(replaceRuleRenderFlushRunnable)
-        aiPurifyJob?.cancel()
         tts?.clearTts()
         textActionMenu.dismiss()
         popupAction.dismiss()
@@ -3298,10 +2862,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                     10 -> ChapterProvider.upLayout()
                     11 -> readView.submitRenderTask()
                     12 -> readView.upPageTouchClick()
-                    13 -> if (!readView.refreshHighlightRules()) {
-                        ChapterProvider.upStyle()
-                        if (isInitFinish) ReadBook.loadContent(resetPageOffset = false)
-                    }
+                    13 -> refreshReadingHighlightStyles()
                     14 -> readView.refreshEpubStyle()
                 }
             }
@@ -3310,7 +2871,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             val keepManualPosition = pageChanged
             if (it == Status.STOP || it == Status.PAUSE) {
                 readView.stopFollowingReadAloud()
-                if (!keepManualPosition) {
+                if (readView.isScrollReading) {
+                    readView.clearScrollReadAloud(stopped = it == Status.STOP)
+                } else if (!keepManualPosition) {
                     ReadBook.curTextChapter?.let { textChapter ->
                         val page = textChapter.getPageByReadPos(ReadBook.durChapterPos)
                         if (page != null) {
@@ -3323,8 +2886,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             if (it == Status.PLAY || it == Status.STOP) {
                 pageChanged = false
             }
+            if (it == Status.PLAY && readView.isScrollReading) readView.refreshScrollReadAloud()
         }
         observeEventSticky<Int>(EventBus.TTS_PROGRESS) { chapterStart ->
+            // 服务已先写入实际播放位置。滚动浏览只更新高亮，不用迟到的事件覆盖位置。
+            if (readView.isScrollReading) {
+                if (BaseReadAloudService.isPlay()) readView.refreshScrollReadAloud()
+                return@observeEventSticky
+            }
             if (pageChanged) {
                 return@observeEventSticky
             }
@@ -3416,6 +2985,16 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     companion object {
         const val RESULT_DELETED = 100
+        internal const val EXTRA_FOLLOW_READ_ALOUD = "followReadAloud"
+
+        internal fun isReadAloudReturn(intent: Intent): Boolean {
+            if (!intent.getBooleanExtra(EXTRA_FOLLOW_READ_ALOUD, false)) return false
+            if (intent.hasExtra("bookmarkTime") || intent.hasExtra("index")) return false
+            val book = ReadBook.book ?: return false
+            return BaseReadAloudService.isRun && BaseReadAloudService.activeBookUrl == book.bookUrl &&
+                intent.getStringExtra("bookUrl") == book.bookUrl && ReadBook.isScroll
+        }
+
         private const val MAIN_JS_IMAGE_CLICK_DEFERRED =
             "__legado_main_js_image_click_deferred__"
     }

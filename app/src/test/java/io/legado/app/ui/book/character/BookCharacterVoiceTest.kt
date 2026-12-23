@@ -1,0 +1,71 @@
+package io.legado.app.ui.book.character
+
+import io.legado.app.data.entities.BookCharacterTtsBinding
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class BookCharacterVoiceTest {
+    @Test
+    fun rosterDoesNotPickOneAgeAsTheWholeBookVoice() {
+        val role = BookCharacterTtsBinding.castRole("book", 7).copy(
+            engineId = "engine", voiceId = "adult", bindingMode = "auto", slot = "young_adult"
+        )
+        val child = role.copy(slot = "child", voiceId = "child")
+        val fixed = role.copy(slot = "all", bindingMode = "manual", voiceId = "fixed")
+        val rows = listOf(child, role, role.copy(slot = "middle_aged"), role.copy(engineId = "other", slot = "older_adult"))
+        val all = rows.roleVoiceSummaries(true, "engine").getValue(7L)
+        assertNull(all.binding)
+        assertEquals(2, all.voiceCount)
+        assertEquals("other", rows.roleVoiceSummaries(true, "other").getValue(7L).binding?.engineId)
+        assertNull(rows.roleVoiceSummaries(true, null)[7L])
+        assertEquals(fixed, (rows + fixed).roleVoiceSummaries(true, "other").getValue(7L).binding)
+        assertNull(rows.roleVoiceSummaries(false, "engine")[7L])
+        assertEquals(role, listOf(role).roleVoiceSummaries(true, "engine").getValue(7L).binding)
+    }
+
+    @Test
+    fun replacingVoiceKeepsRoleIdentityAndExistingSettings() {
+        val current = BookCharacterTtsBinding.castRole("book", 12L).copy(
+            engineId = "engine",
+            voiceId = "old",
+            bindingMode = BookCharacterTtsBinding.BindingMode.AUTO,
+            slot = "child",
+            emotionStyleMapJson = """{"calm":"gentle"}""",
+            createdAt = 10L,
+            updatedAt = 20L,
+        )
+
+        val updated = current.withSelectedVoice(
+            "engine", "new", BookCharacterTtsBinding.BindingMode.MANUAL, now = 30L,
+        )
+
+        assertEquals(
+            current.copy(voiceId = "new", bindingMode = BookCharacterTtsBinding.BindingMode.MANUAL,
+                updatedAt = 30L, slot = BookCharacterTtsBinding.Slot.ALL),
+            updated,
+        )
+        assertNotSame(current, updated)
+        assertEquals("old", current.voiceId)
+    }
+
+    @Test
+    fun choosingNarratorKeepsTheRoleWithoutCopyingAConcreteVoice() {
+        val current = BookCharacterTtsBinding.castRole("book", 12L).copy(
+            engineId = "engine",
+            voiceId = "old",
+            createdAt = 0L,
+        )
+
+        val updated = current.withSelectedVoice(
+            "engine", null, BookCharacterTtsBinding.BindingMode.INHERIT, now = 30L,
+        )
+
+        assertEquals(current.targetId, updated.targetId)
+        assertEquals(BookCharacterTtsBinding.BindingMode.INHERIT, updated.bindingMode)
+        assertEquals(30L, updated.createdAt)
+        assertEquals(30L, updated.updatedAt)
+        assertNull(updated.voiceId)
+    }
+}
