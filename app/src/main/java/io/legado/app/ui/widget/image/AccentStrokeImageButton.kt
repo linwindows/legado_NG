@@ -7,7 +7,7 @@ import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.graphics.ColorUtils
 import io.legado.app.R
 import io.legado.app.lib.theme.Selector
-import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.ui.design.theme.NgThemeResolver
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getCompatColor
 
@@ -17,15 +17,7 @@ class AccentStrokeImageButton @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : AppCompatImageButton(context, attrs, defStyleAttr) {
 
-    private val useSurfaceBackground: Boolean
-
     init {
-        val typedArray = context.obtainStyledAttributes(
-            attrs,
-            intArrayOf(R.attr.useSurfaceBackground)
-        )
-        useSurfaceBackground = typedArray.getBoolean(0, false)
-        typedArray.recycle()
         upStyle()
     }
 
@@ -33,21 +25,14 @@ class AccentStrokeImageButton @JvmOverloads constructor(
         val accentColor = if (isInEditMode) {
             context.getCompatColor(R.color.accent)
         } else {
-            ThemeStore.accentColor(context)
+            NgThemeResolver.resolve(context).colors.primary
         }
         imageTintList = ColorStateList.valueOf(accentColor)
-        val backgroundBuilder = Selector.shapeBuild()
+        background = Selector.shapeBuild()
             .setCornerRadius(12.dpToPx())
             .setStrokeWidth(1.dpToPx())
             .setDefaultStrokeColor(accentColor)
-        if (useSurfaceBackground) {
-            val white = context.getCompatColor(R.color.white)
-            backgroundBuilder
-                .setDefaultBgColor(ColorUtils.setAlphaComponent(white, 219))
-                .setPressedBgColor(ColorUtils.setAlphaComponent(white, 245))
-        } else {
-            backgroundBuilder.setPressedBgColor(ColorUtils.setAlphaComponent(accentColor, 24))
-        }
-        background = backgroundBuilder.create()
+            .setPressedBgColor(ColorUtils.setAlphaComponent(accentColor, 24))
+            .create()
     }
 }

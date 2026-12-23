@@ -10,7 +10,7 @@ import java.security.MessageDigest
 internal object AppUpdateRelay {
 
     private const val STREAM_DOWNLOAD_URL = "https://download.githubcdn.com?url="
-    private const val RELEASE_OWNER = "joestar817"
+    private const val RELEASE_OWNER = "linwindows"
     private const val RELEASE_REPOSITORY = "legado_NG"
 
     fun apiCandidates(gitHubUrl: String): List<String> {

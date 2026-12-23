@@ -31,6 +31,7 @@ import com.bumptech.glide.request.RequestOptions
 import io.legado.app.R
 import io.legado.app.ui.design.components.compose.showNgMessageDialog
 import io.legado.app.ui.design.theme.NgInterfaceFontMarkwonPlugin
+import io.legado.app.ui.design.theme.NgThemeResolver
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
@@ -1100,6 +1101,7 @@ class BookInfoActivity :
 
     private fun applyWebIntroTheme(webView: WebView) {
         val isDark = AppConfig.isNightTheme
+        val cardBgHex = String.format("#%06X", 0xFFFFFF and NgThemeResolver.resolve(this).colors.cardContainer)
         val themeScript = if (isDark) {
             """
                 try {
@@ -1117,7 +1119,7 @@ class BookInfoActivity :
                     if (root) {
                         root.classList.remove('dark');
                         var cardBg = getComputedStyle(root).getPropertyValue('--card-bg').trim();
-                        if (cardBg) root.style.setProperty('--card-bg', '#ffffff');
+                        if (cardBg) root.style.setProperty('--card-bg', '$cardBgHex');
                     }
                 } catch (e) {}
             """.trimIndent()

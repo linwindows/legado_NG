@@ -16,13 +16,13 @@ class GitHubRelayTest {
     }
 
     @Test fun updateReleaseWhitelistAndExistingCandidateOrderAreUnchanged() {
-        val api = "https://api.github.com/repos/joestar817/legado_NG/releases/latest"
+        val api = "https://api.github.com/repos/linwindows/legado_NG/releases/latest"
         assertEquals(listOf("https://gh-proxy.com/$api", api), AppUpdateRelay.apiCandidates(api))
         assertThrows(IllegalArgumentException::class.java) {
             AppUpdateRelay.apiCandidates("https://api.github.com/repos/joestar817/legado-resources/commits/catalog")
         }
         val file = "app.apk"
-        val download = "https://github.com/joestar817/legado_NG/releases/download/v1/$file"
+        val download = "https://github.com/linwindows/legado_NG/releases/download/v1/$file"
         val candidates = AppUpdateRelay.downloadCandidates(download, file)
         assertTrue(candidates.first().startsWith("https://download.githubcdn.com?url="))
         assertEquals(listOf("https://gh-proxy.com/$download", download), candidates.drop(1))
