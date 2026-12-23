@@ -1,7 +1,24 @@
 name: Release Build
 
+# 产物命名与标签需与 App 更新器契约一致：
+# - 正式版：tag = 3.yy.MMddHH，prerelease = false，
+#   asset = legado_NG_<version><2位>_release.apk
+# - 测试版：tag = beta，prerelease = true，
+#   asset = legado_NG_<version><2位>_beta.apk
+# GitHub 会自动为上传的 .apk 生成 application/vnd.android.package-archive
+# 与 sha256:<digest>，AppUpdateGitHub 依赖这两项校验安装包。
+
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: '更新通道（official 正式版 / beta 测试版）'
+        required: true
+        default: official
+        type: choice
+        options:
+          - official
+          - beta
   push:
     tags:
       - 'v*'
@@ -9,22 +26,50 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'pull_request'
     outputs:
       version: ${{ steps.set-ver.outputs.version }}
+      channel: ${{ steps.set-ver.outputs.channel }}
     steps:
       - id: set-ver
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          RELEASE_KEY_STORE: ${{ secrets.RELEASE_KEY_STORE }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
         run: |
-          echo "version=$(date -d "8 hour" -u +3.%y.%m%d%H)" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if ! [[ "$version" =~ ^3\.[0-9]{2}\.[0-9]{6}$ ]]; then
+              echo "::error::Tag 版本不符合 3.yy.MMddHH 格式: $version"
+              exit 1
+            fi
+          else
+            version="$(date -d '8 hour' -u +3.%y.%m%d%H)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          channel="${INPUT_CHANNEL:-official}"
+          if [ "$channel" = "official" ] && { [ -z "$RELEASE_KEY_STORE" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ] || [ -z "$RELEASE_STORE_PASSWORD" ]; }; then
+            echo "::warning::未配置签名密钥，自动降级为 beta 测试版"
+            channel=beta
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_KEY_STORE: ${{ secrets.RELEASE_KEY_STORE }}
       RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
       RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
@@ -43,8 +88,7 @@ jobs:
       - name: Release Apk Sign
         id: sign
         run: |
-          if [ -z "$RELEASE_KEY_STORE" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ] || [ -z "$RELEASE_STORE_PASSWORD" ]; then
-            echo "Release signing secrets are not configured; falling back to a debug-signed APK."
+          if [ "$CHANNEL" != "official" ]; then
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -58,8 +102,8 @@ jobs:
 
       - name: Unify Version Name
         run: |
-          echo "统一版本号"
-          sed "/def version/c def version = \"${{ env.VERSION }}\"" "$GITHUB_WORKSPACE/app/build.gradle" -i
+          echo "统一版本号为 $VERSION"
+          sed "/^def version =/c def version = \"$VERSION\"" "$GITHUB_WORKSPACE/app/build.gradle" -i
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -70,35 +114,57 @@ jobs:
         run: |
           chmod +x gradlew
           if [ "$SIGNED" = "true" ]; then
-            echo "开始进行 app release 构建"
-            ./gradlew assembleAppRelease -PUPDATE_CHANNEL=official --build-cache --parallel --daemon --warning-mode all
+            echo "开始进行 app release 构建（official 通道）"
+            ./gradlew assembleAppRelease -PUPDATE_CHANNEL=official --build-cache --parallel --no-daemon --warning-mode all
           else
-            echo "未配置签名密钥，构建 debug APK 用于 Release"
-            ./gradlew assembleAppDebug -PUPDATE_CHANNEL=official --build-cache --parallel --daemon --warning-mode all
+            echo "开始进行 app debug 构建（beta 通道）"
+            ./gradlew assembleAppDebug --build-cache --parallel --no-daemon --warning-mode all
           fi
 
       - name: Organize the Files
+        env:
+          SIGNED: ${{ steps.sign.outputs.signed }}
         run: |
+          set -euo pipefail
+          if [ "$SIGNED" = "true" ]; then
+            build_type=release
+          else
+            build_type=debug
+          fi
+          source_apk="$GITHUB_WORKSPACE/app/build/outputs/apk/app/$build_type/legado_app_$VERSION.apk"
+          if [ ! -f "$source_apk" ]; then
+            echo "::error::未找到构建产物 $source_apk"
+            ls -R "$GITHUB_WORKSPACE/app/build/outputs/apk" || true
+            exit 1
+          fi
+          build_no="$(printf '%02d' "$((GITHUB_RUN_NUMBER % 100))")"
           mkdir -p "$GITHUB_WORKSPACE/apk"
-          cp -rf "$GITHUB_WORKSPACE"/app/build/outputs/apk/*/*/*.apk "$GITHUB_WORKSPACE/apk/"
+          target_apk="$GITHUB_WORKSPACE/apk/legado_NG_${VERSION}${build_no}_${CHANNEL}.apk"
+          cp -f "$source_apk" "$target_apk"
+          sha256sum "$target_apk" | tee "$target_apk.sha256"
+          echo "APK_NAME=$(basename "$target_apk")" >> "$GITHUB_ENV"
 
       - name: Upload App To Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: legado.app.release.debug
+          name: legado-ng-${{ env.CHANNEL }}-${{ env.VERSION }}
           path: ${{ github.workspace }}/apk/*.apk
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: legado_ng_${{ env.VERSION }}
-          tag_name: ${{ env.VERSION }}
+          name: legado_ng_${{ env.VERSION }}_${{ env.CHANNEL }}
+          tag_name: ${{ env.CHANNEL == 'official' && env.VERSION || 'beta' }}
           body: |
-            Fork 自动构建（无签名密钥时使用 Debug APK，可正常安装）。
+            Fork 自动构建 · ${{ env.CHANNEL == 'official' && '正式版（已签名）' || '测试版（Debug 签名）' }}
+
+            版本：`${{ env.VERSION }}`
+            安装包：`${{ env.APK_NAME }}`
 
             ${{ github.event.head_commit.message || 'Manual release build' }}
           draft: false
-          prerelease: false
-          files: ${{ github.workspace }}/apk/legado_app_*.apk
+          prerelease: ${{ env.CHANNEL != 'official' }}
+          files: ${{ github.workspace }}/apk/${{ env.APK_NAME }}
           fail_on_unmatched_files: true
